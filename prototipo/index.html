@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vesper Drift · Gola di Rame</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="gola.js"></script>
+  <script defer src="cantiere.js"></script>
+  <script defer src="cintura.js"></script>
+  <script defer src="game.js"></script>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <div><p class="wordmark">VESPER DRIFT</p><h1>Gola di Rame</h1></div>
+    <div class="actions"><button id="pause" disabled>Pausa</button><button id="restart" disabled>Nuova sortita</button><button id="practice" class="practice-button" disabled>Prova speciali</button><button id="preview-boss" class="practice-button" hidden>Trasformazione Sentinella</button><button id="test-shield" class="practice-button" hidden>Test scudo</button><button id="test-damage" class="practice-button" hidden>Test danni</button></div>
+  </header>
+  <nav class="level-select" aria-label="Sezioni giocabili">
+    <button id="campaign" type="button" aria-pressed="true" disabled>Campagna</button>
+    <button id="gola-level" type="button" aria-pressed="false" disabled>Gola di Rame</button>
+    <button id="cantiere-level" type="button" aria-pressed="false" disabled>Cantiere di Marea</button>
+    <button id="cintura-level" type="button" aria-pressed="false" disabled>Cintura di Vetro</button>
+  </nav>
+  <div class="display-controls">
+    <label for="render-quality">Risoluzione</label>
+    <select id="render-quality">
+      <option value="auto">Automatica</option>
+      <option value="2">960 × 540</option>
+      <option value="4" selected>Full HD · 1920 × 1080</option>
+    </select>
+    <button id="fullscreen" type="button" hidden>Schermo intero</button>
+  </div>
+  <section class="flight" aria-label="Campo di volo">
+    <canvas id="game" width="1920" height="1080" aria-label="Sparatutto a scorrimento orizzontale"></canvas>
+    <div class="hud" id="hud" hidden>
+      <div><small>VITE</small><strong id="lives">3</strong></div>
+      <div><small>SALUTE / SCUDO</small><strong id="health">3/3 · 0</strong></div>
+      <div><small>CADENZA</small><strong id="rate">×1,00</strong></div>
+      <div><small>PUNTI</small><strong id="score">00000</strong></div>
+      <div id="dock-health" hidden><small>SALUTE BOSS</small><strong id="dock-health-value">100%</strong></div>
+      <div id="phase" class="phase">Ondate</div>
+    </div>
+    <div id="sector-banner" class="sector-banner" hidden aria-live="polite"></div>
+    <div id="arsenal" class="arsenal" hidden aria-label="Munizioni per arma speciale">
+      <span class="arsenal-title">✦ SPECIALI</span>
+    </div>
+    <div class="overlay" id="overlay">
+      <div class="brief">
+        <p class="wordmark" id="overlay-label">CAMPAGNA</p>
+        <h2 id="overlay-title">Attraversa la gola</h2>
+        <p id="overlay-copy">Parti dalla Gola di Rame, attraversa il Cantiere di Marea e raggiungi la Cintura di Vetro.</p>
+        <button id="start" class="primary" disabled>Caricamento…</button>
+      </div>
+    </div>
+  </section>
+  <div class="touch" aria-label="Controlli touch">
+    <div class="dpad">
+      <button data-key="ArrowUp" aria-label="Su">↑</button><button data-key="ArrowLeft" aria-label="Sinistra">←</button>
+      <button data-key="ArrowDown" aria-label="Giù">↓</button><button data-key="ArrowRight" aria-label="Destra">→</button>
+    </div>
+    <div class="actions"><button data-key="Space">Fuoco</button><button data-key="KeyX">Speciale</button><button data-key="KeyE">Cambia</button></div>
+  </div>
+  <div class="controls"><span><kbd>WASD</kbd> / <kbd>↑↓←→</kbd> Movimento</span><span><kbd>Spazio</kbd> Fuoco</span><span><kbd>X</kbd> Speciale</span><span><kbd>Q</kbd> / <kbd>E</kbd> o <kbd>1–5</kbd> Arma speciale</span><span><kbd>Esc</kbd> Pausa</span></div>
+  <section class="loadout" aria-label="Configurazione della sortita">
+    <fieldset><legend>Navicella</legend><div class="ships" id="ships"></div></fieldset>
+    <fieldset class="transit-controls"><legend>Transizione della Saetta</legend>
+      <label for="transit-style">Assetto in volo</label>
+      <select id="transit-style">
+        <option value="mounted">Moduli installati</option>
+        <option value="stowed">Moduli a scomparsa</option>
+      </select>
+      <button id="demo-mounted" type="button" disabled>Prova moduli installati</button>
+      <button id="demo-stowed" type="button" disabled>Prova moduli a scomparsa</button>
+    </fieldset>
+  </section>
+  <details><summary>Capsule e armi speciali</summary>
+    <p><b class="mint">Status</b> · Anello per lo Scudo, croce per la Riparazione, navetta per la Vita extra e doppia freccia per la Cadenza.</p>
+    <p><b>Attacco base</b> · Due canne per Doppio, tre canne per Ventaglio e bobina per gli Ioni. I moduli si sommano al tiro centrale e arrivano al livello 2.</p>
+    <p><b>Capsule speciali</b> · Ottagoni con i simboli di Missili, Raggio, Onda, Plasma e Droni. Ogni arma ha una riserva propria.</p>
+    <p>Il Raggio segue la navicella per 4 secondi e infligge 5 impulsi, uno ogni 0,8 secondi.</p>
+    <p>Il Plasma si trova nei trasporti del crocevia. Il cannone impiega un istante ad aprirsi e caricare il colpo. I Droni decollano uno dopo l’altro dalla scocca.</p>
+    <p>Q/E scorrono tra le armi cariche. I tasti 1–5 o un tocco sulla barra selezionano uno slot. Premi X per sparare. Raccogliere una capsula aggiorna la riserva della sua arma.</p>
+    <p>In Prova speciali hai munizioni illimitate e tre bersagli che ricompaiono. Usa Trasformazione Sentinella per vedere la rottura della corazza. Nuova sortita avvia il livello completo.</p>
+    <p>Test scudo lancia un colpo contro lo scudo. Test danni colpisce direttamente lo scafo e permette di vedere graffi, fumo e distruzione.</p>
+  </details>
+  <footer><a href="Concept-Saetta.png">Tavola Saetta</a> · <a href="Concept-Saetta-Danni.png">Tavola danni</a> · <a href="Concept-Boss.png">Tavola boss e proiettili</a> · <a href="Concept-Scudo-e-Bonus.png">Tavola scudo e bonus</a> · <a href="Concept-Armamenti.png">Tavola armamenti</a> · <a href="ATTRIBUZIONI.md">Asset e crediti</a></footer>
+</main>
+</body>
+</html>
