@@ -104,6 +104,8 @@ const pickupRegions = {
   swarm: ['pickup-armamenti', 1619, 452, 265, 268]
 };
 const sentryPorts = [[-33, -13], [-37, 2], [-33, 17]];
+const sentryWearMarks = [[15, -20], [26, 13], [-14, 20], [35, -4]];
+const dockWearMarks = [[13, -12], [-26, 14], [30, 13], [-35, -5]];
 const armorPlates = [
   { points: [[-9, -18], [13, -17], [25, -5], [20, 2], [-1, -3]], vx: 51, vy: -42, spin: .95 },
   { points: [[-2, 4], [19, 5], [21, 14], [10, 23], [-11, 20]], vx: -35, vy: 15, spin: -1.25 }
@@ -129,6 +131,7 @@ let campaignSelected = true;
 let state = null;
 let specialPressed = false;
 let accumulator = 0;
+let gameAudio;
 
 function showCard(label, title, copy, action) {
   $('overlay-label').textContent = label;
@@ -210,6 +213,11 @@ function showFlightHud(visible) {
 }
 
 function beginSortie() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (Audio) {
+    gameAudio ??= new Audio();
+    gameAudio.resume().catch(() => {});
+  }
   launch(false, { level: campaignSelected ? campaignRoute[0] : selectedLevel,
     campaign: campaignSelected, intro: true });
 }
@@ -230,6 +238,7 @@ function previewTransit(style) {
 function pause() {
   if (mode === 'paused') {
     resetInput();
+    gameAudio?.resume().catch(() => {});
     accumulator = 0;
     mode = 'playing';
     $('overlay').hidden = true;
@@ -237,6 +246,7 @@ function pause() {
     document.activeElement?.blur();
   } else if (mode === 'playing') {
     resetInput();
+    gameAudio?.suspend().catch(() => {});
     mode = 'paused';
     $('pause').textContent = 'Riprendi';
     showCard(state.practice ? 'PROVA SPECIALI' : 'SORTITA IN SOSPESO', 'In pausa',
@@ -430,6 +440,15 @@ function moveBoss(dt) {
     moveSerpent(boss, dt);
     return;
   }
+  if ((boss.wear ?? 0) > .3 && !boss.preview && boss.hp > 0) {
+    boss.smokeDelay = (boss.smokeDelay ?? 0) - dt;
+    if (boss.smokeDelay <= 0) {
+      const critical = boss.wear > .76;
+      boss.smokeDelay = critical ? .12 : .31;
+      emitSmoke(state, boss.x + 14, boss.y - 13, critical && !reducedEffects ? 3 : 1);
+      if (critical) sparks(state, boss.x + 14, boss.y - 13, 3, '#ffc281', 0, 68);
+    }
+  }
   if (boss.kind === 'dock') {
     moveDockBoss(boss, dt);
     return;
@@ -599,8 +618,8 @@ const serpentPatterns = {
 const serpentAttackTimes = {
   venom: { windup: 1.12, action: .52, recovery: .72 },
   scale: { windup: 1.14, action: .58, recovery: .78 },
-  bite: { windup: 1.85, action: .7, recovery: 1 },
-  tail: { windup: 2.12, action: .94, recovery: 1.05 }
+  bite: { windup: 1.85, action: .86, recovery: 1 },
+  tail: { windup: 2.12, action: 1.05, recovery: 1.05 }
 };
 
 function serpentPose(boss) {
@@ -609,9 +628,9 @@ function serpentPose(boss) {
   const charge = smooth(boss.attackAge / windup);
   const strike = clamp((boss.attackAge - windup) / action, 0, 1);
   const release = smooth((boss.attackAge - windup - action) / recovery);
-  const recoil = attack === 'bite' ? (charge * 33 - smooth(strike / .56) * 300) *
-    (1 - smooth((strike - .56) / .44) * .66) * (1 - release) : 0;
   const baseX = Math.max(386, 538 - boss.age * 85);
+  const extension = smooth(strike / .53) * (1 - smooth((strike - .62) / .38));
+  const recoil = attack === 'bite' ? (charge * 33 - (baseX + 25) * extension) * (1 - release) : 0;
   const hover = 133 + Math.sin(boss.age * 1.16) * 17;
   const aim = attack === 'bite' ? smooth(boss.attackAge / (windup * .62)) * (1 - release) : 0;
   const tailAim = attack === 'tail' ? charge * (1 - release) : 0;
@@ -621,18 +640,40 @@ function serpentPose(boss) {
   boss.parts = [];
   for (let i = 0; i < 15; i++) {
     const fraction = (i + 1) / 15;
-    const sweep = attack === 'tail' ? smooth(Math.sin(strike * Math.PI)) * fraction ** 1.45 : 0;
-    const bunch = attack === 'tail' ? charge * (1 - smooth(strike / .5)) * (1 - release) : 0;
+    const sweep = attack === 'tail' ? extension * fraction ** 1.55 : 0;
+    const bunch = attack === 'tail' ? charge * (1 - extension) * (1 - release) : 0;
     const coil = (Math.sin(fraction * 12) * bunch * 26 + (tailTarget - hover) * tailAim * .55) * fraction;
     const naturalY = boss.y + Math.sin(boss.age * 3.2 - fraction * 6.4) * (12 + 11 * fraction);
-    const sweepY = (boss.markY ?? boss.y) + (fraction - .75) * 25 + (strike - .5) * 34;
-    const depth = 1 - smooth(sweep / .56);
+    const sweepY = tailTarget + Math.sin(fraction * Math.PI) * 15 * (1 - fraction);
+    const depth = smooth(sweep / .73);
+    const restingX = boss.x + 20 + (112 - 55 * bunch) * fraction - recoil * fraction * .74;
     boss.parts.push({
-      x: boss.x + 20 + (112 - 55 * bunch) * fraction - recoil * fraction * .74 - 478 * sweep,
-      y: naturalY + coil + (sweepY - naturalY) * (1 - depth),
+      x: restingX - (boss.x + 144 - 55 * bunch) * sweep,
+      y: naturalY + coil + (sweepY - naturalY - coil) * depth,
       size: 32 - 17 * fraction + (attack === 'bite' ? Math.max(0, 1 - fraction * 2.8) * charge * 11 * (1 - strike) : 0)
     });
   }
+}
+
+function serpentContact(boss, x, y) {
+  const { windup, action } = serpentAttackTimes[boss.attack];
+  if (boss.attackAge < windup || boss.attackAge >= windup + action) return null;
+  if (boss.attack === 'bite') {
+    const head = { x: boss.x - 12, y: boss.y };
+    return ((head.x - x) / 31) ** 2 + ((head.y - y) / 17) ** 2 <= 1 ? head : null;
+  }
+  if (boss.attack !== 'tail') return null;
+  const tail = boss.parts.slice(-8);
+  for (let i = 1; i < tail.length; i++) {
+    const a = tail[i - 1];
+    const b = tail[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+    const point = { x: a.x + dx * t, y: a.y + dy * t };
+    if (Math.hypot(x - point.x, y - point.y) <= 5 + (a.size + (b.size - a.size) * t) * .33) return point;
+  }
+  return null;
 }
 
 function moveSerpent(boss, dt) {
@@ -640,7 +681,7 @@ function moveSerpent(boss, dt) {
   boss.phaseAge += dt;
   boss.attackAge += dt;
   const config = serpentAttackTimes[boss.attack];
-  if (boss.attackAge < config.windup * .42) boss.markY = clamp(state.y, 54, 222);
+  if (boss.attackAge < config.windup * .42) boss.markY = state.y;
   serpentPose(boss);
   if (boss.attackAge >= config.windup * .38 && boss.attackAge < config.windup &&
       Math.floor(boss.attackAge * 13) !== Math.floor((boss.attackAge - dt) * 13)) {
@@ -666,7 +707,7 @@ function moveSerpent(boss, dt) {
   boss.attackAge = 0;
   boss.released = false;
   boss.secondSpit = false;
-  boss.markY = clamp(state.y, 54, 222);
+  boss.markY = state.y;
 }
 
 function releaseSerpentShot(boss) {
@@ -733,11 +774,8 @@ function damageTarget(target, damage, impactX = target.x - 16, impactY = target.
       const x = clamp(impactX - target.x, organic ? -30 : -43, organic ? 27 : 42);
       const y = clamp(impactY - target.y, organic ? -12 : -24, organic ? 13 : 23);
       target.impact = { x, y, until: state.time + .12 };
-      sparks(state, target.x + x, target.y + y, organic ? 4 : 7, organic ? '#cabc8e' : '#ffc699', -1, 62);
-      if (!organic && target.wear >= .7 && !(target.smokeUntil > state.time)) {
-        target.smokeUntil = state.time + .28;
-        emitSmoke(state, target.x + 14, target.y - 14, 2);
-      }
+      if (organic) emitBlood(state, target.x + x, target.y + y, 4 + Math.round(target.wear * 6), 62);
+      else sparks(state, target.x + x, target.y + y, 8, '#ffc699', -1, 72);
     }
   }
   if (target.phase !== 1 || target.hp > 0) return;
@@ -877,15 +915,27 @@ function emitSmoke(s, x, y, count, burst = false) {
   }
 }
 
+function emitBlood(s, x, y, count, speed) {
+  const amount = Math.min(420 - s.particles.length, reducedEffects ? Math.ceil(count / 2) : count);
+  for (let i = 0; i < amount; i++) {
+    const angle = -Math.PI * (.53 + randomEffect(s) * .66);
+    const velocity = speed * (.22 + randomEffect(s) * .78);
+    const life = .43 + randomEffect(s) * .82;
+    s.particles.push({ x, y, vx: Math.cos(angle) * velocity, vy: Math.sin(angle) * velocity,
+      size: .7 + randomEffect(s) * 1.5, life, maxLife: life,
+      color: i % 3 ? '#a92c46' : '#e15b64', kind: 'blood' });
+  }
+}
+
 function advanceParticles(s, dt) {
   for (const p of s.particles) {
     p.life -= dt;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     const smoke = p.kind === 'smoke';
-    const drag = 1 - (smoke ? .62 : 2.4) * dt;
+    const drag = 1 - (smoke ? .62 : p.kind === 'blood' ? 1.1 : 2.4) * dt;
     p.vx *= drag;
-    p.vy = p.vy * drag + (smoke ? -9 : 52) * dt;
+    p.vy = p.vy * drag + (smoke ? -9 : p.kind === 'blood' ? 108 : 52) * dt;
   }
   s.particles = s.particles.filter((p) => p.life > 0);
 }
@@ -1143,8 +1193,39 @@ function startBossDefeat(s) {
 const defeatTimings = {
   sentry: { duration: 2.45, bursts: [.22, .53, 1.05, 1.47], color: '#ffc281' },
   dock: { duration: 2.8, bursts: [.38, .77, 1.29, 1.66], color: '#ffcb8b' },
-  serpent: { duration: 2.85, bursts: [.67, 1.11, 1.56, 1.94], color: '#eed095' }
+  serpent: { duration: 4.4, bursts: [.08, .68, 1.4, 2.24, 2.9] }
 };
+
+function playSerpentCry(duration, pitch, volume) {
+  if (gameAudio?.state !== 'running') return;
+  const start = gameAudio.currentTime;
+  const voice = gameAudio.createOscillator();
+  const rasp = gameAudio.createOscillator();
+  const filter = gameAudio.createBiquadFilter();
+  const envelope = gameAudio.createGain();
+  filter.type = 'bandpass';
+  filter.Q.value = 1.2;
+  filter.frequency.setValueAtTime(1650, start);
+  filter.frequency.exponentialRampToValueAtTime(470, start + duration);
+  voice.type = 'sawtooth';
+  voice.frequency.setValueAtTime(pitch * .73, start);
+  voice.frequency.exponentialRampToValueAtTime(pitch, start + duration * .16);
+  voice.frequency.exponentialRampToValueAtTime(pitch * .25, start + duration);
+  rasp.type = 'triangle';
+  rasp.frequency.setValueAtTime(pitch * 1.09, start);
+  rasp.frequency.exponentialRampToValueAtTime(pitch * .28, start + duration);
+  envelope.gain.setValueAtTime(.001, start);
+  envelope.gain.linearRampToValueAtTime(volume, start + .065);
+  envelope.gain.exponentialRampToValueAtTime(.001, start + duration);
+  voice.connect(filter);
+  rasp.connect(filter);
+  filter.connect(envelope).connect(gameAudio.destination);
+  for (const oscillator of [voice, rasp]) {
+    oscillator.start(start);
+    oscillator.stop(start + duration);
+  }
+  voice.onended = () => { filter.disconnect(); envelope.disconnect(); };
+}
 
 function advanceCinematic(s, dt) {
   const scene = s.cinematic;
@@ -1169,11 +1250,22 @@ function advanceCinematic(s, dt) {
     const timing = defeatTimings[boss.kind] ?? defeatTimings.sentry;
     if (scene.age >= timing.bursts[scene.burst]) {
       const n = scene.burst++;
-      const x = boss.x + [-24, 21, 0, -9][n];
-      const y = boss.y + [-18, 19, -4, 17][n];
-      sparks(s, x, y, n === 2 ? 38 : 20, timing.color, n % 2 ? 1 : -1, n === 2 ? 150 : 95);
-      if (boss.kind !== 'serpent') s.explosions.push({ x, y, time: 0, size: n === 2 ? 69 : 29 + n * 4 });
-      emitSmoke(s, x, y, n === 2 ? 15 : 6, true);
+      if (boss.kind === 'serpent') {
+        const pose = serpentDefeatPose(boss, scene.age);
+        const count = [31, 22, 16, 11, 6][n];
+        emitBlood(s, pose.x - 24, pose.y + 10, count, 84 - n * 12);
+        const wound = pose.parts[2];
+        if (wound) emitBlood(s, wound.x, wound.y + 5, Math.ceil(count / 2), 47);
+        if (n === 0) playSerpentCry(.84, 635, .105);
+        if (n === 2) playSerpentCry(.61, 425, .069);
+        if (n === 4) playSerpentCry(.4, 198, .035);
+      } else {
+        const x = boss.x + [-24, 21, 0, -9][n];
+        const y = boss.y + [-18, 19, -4, 17][n];
+        sparks(s, x, y, n === 2 ? 38 : 20, timing.color, n % 2 ? 1 : -1, n === 2 ? 150 : 95);
+        s.explosions.push({ x, y, time: 0, size: n === 2 ? 69 : 29 + n * 4 });
+        emitSmoke(s, x, y, n === 2 ? 15 : 6, true);
+      }
     }
     advanceParticles(s, dt);
     for (const blast of s.explosions) blast.time += dt;
@@ -1330,16 +1422,7 @@ function advance(dt) {
   s.explosions = s.explosions.filter((blast) => blast.time < .28);
   if (s.boss?.hp > 0) {
     if (s.boss.kind === 'serpent') {
-      const boss = s.boss;
-      const { windup, action } = serpentAttackTimes[boss.attack];
-      const attacking = boss.attackAge >= windup && boss.attackAge < windup + action;
-      const hitParts = attacking && boss.attack === 'bite' ? [boss] :
-        attacking && boss.attack === 'tail' ? boss.parts.slice(-7) : [];
-      const contact = hitParts.find((part) => {
-        const x = (part.x - (part.size ? 0 : 7) - s.x) / (part.size ? 12 : 27);
-        const y = (part.y - s.y) / (part.size ? 12 : 16);
-        return x * x + y * y <= 1;
-      });
+      const contact = serpentContact(s.boss, s.x, s.y);
       if (contact) hitPlayer(contact.x, contact.y);
     } else if (Math.abs(s.boss.x - s.x) < 39 && Math.abs(s.boss.y - s.y) < 28) hitPlayer(s.boss.x, s.boss.y);
   }
@@ -2044,7 +2127,7 @@ function drawBoss(boss) {
   ctx.translate(boss.x, boss.y);
   drawArt(ctx, 'sentinella-corazzata', -45, -35, 92, 70);
   if (boss.phase === 2) drawSentryCore(boss.phaseAge);
-  drawBossWear(boss, [[15, -20], [26, 13], [-14, 20], [35, -4]]);
+  drawBossWear(boss, sentryWearMarks);
   if (!boss.preview && boss.windup < .58 && boss.attack !== 'gate') {
     for (const [index, [x, y]] of sentryPorts.entries()) {
       if (boss.attack === 'cross' && index === 1) continue;
@@ -2061,6 +2144,22 @@ function drawBoss(boss) {
   if (boss.armorOrigin && boss.phaseAge < 1.8) drawSheddingArmor(boss);
 }
 
+function serpentScales(boss) {
+  const scales = [];
+  let previous = { x: boss.x + 19, y: boss.y, size: 33 };
+  for (const [index, part] of boss.parts.entries()) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(part.x - previous.x, part.y - previous.y) / (part.size * .37)));
+    for (let step = 1; step <= steps; step++) {
+      const t = step / steps;
+      scales.push({ x: previous.x + (part.x - previous.x) * t,
+        y: previous.y + (part.y - previous.y) * t, size: previous.size + (part.size - previous.size) * t,
+        index: index + t - 1, joint: step === steps });
+    }
+    previous = part;
+  }
+  return scales;
+}
+
 function drawSerpent(boss) {
   const config = serpentAttackTimes[boss.attack];
   const charging = boss.attackAge >= 0 && boss.attackAge < config.windup;
@@ -2069,48 +2168,40 @@ function drawSerpent(boss) {
   const tailMarker = boss.attack === 'tail' ? charge : 0;
   const mutated = boss.phase === 2;
   const opacity = ctx.globalAlpha;
-  const spine = [{ x: boss.x + 19, y: boss.y }, ...boss.parts];
-  ctx.save();
-  ctx.strokeStyle = mutated ? '#52283f' : '#343c32';
-  ctx.lineWidth = 9;
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  ctx.moveTo(spine[0].x, spine[0].y);
-  for (const point of spine.slice(1)) ctx.lineTo(point.x, point.y);
-  ctx.stroke();
-  ctx.restore();
-  for (let i = boss.parts.length - 1; i >= 0; i--) {
-    const part = boss.parts[i];
-    const previous = spine[i];
-    const next = boss.parts[i + 1] ?? part;
+  const scales = serpentScales(boss);
+  for (let i = scales.length - 1; i >= 0; i--) {
+    const part = scales[i];
+    const previous = scales[i - 1] ?? { x: boss.x + 19, y: boss.y };
+    const next = scales[i + 1] ?? part;
     ctx.save();
     ctx.translate(part.x, part.y);
     const tangent = Math.atan2(next.y - previous.y, next.x - previous.x);
-    ctx.rotate(mutated ? Math.atan2(Math.sin(tangent), Math.abs(Math.cos(tangent))) * .56 : tangent);
-    if (mutated && Math.cos(tangent) < 0) ctx.scale(-1, 1);
+    ctx.rotate(Math.atan2(Math.sin(tangent), Math.abs(Math.cos(tangent))) * (mutated ? .56 : .86));
+    if (Math.cos(tangent) < 0) ctx.scale(-1, 1);
     const ridge = charging && boss.attack === 'scale' ? charge * 4 : 0;
     if (mutated) {
-      const growth = smooth((boss.phaseAge - i * .038) / .64);
+      const growth = smooth((boss.phaseAge - part.index * .038) / .64);
       if (growth < 1) {
         ctx.globalAlpha = opacity * (1 - growth);
         drawArt(ctx, 'serpe-segmento', -part.size / 2, -part.size * .42 - ridge, part.size, part.size * .84);
       }
       ctx.globalAlpha = opacity * growth;
-      drawMutatedSegment(part.size, ridge, i);
+      drawMutatedSegment(part.size, ridge, part.joint ? Math.round(part.index) : 1);
       ctx.globalAlpha = opacity;
     } else {
       drawArt(ctx, 'serpe-segmento', -part.size / 2, -part.size * .42 - ridge, part.size, part.size * .84);
     }
-    if (i % 3 === 0 && (boss.wear ?? 0) > .27 + i * .027) {
-      ctx.strokeStyle = '#d1be92';
-      ctx.lineWidth = 1;
+    const joint = Math.round(part.index);
+    if (part.joint && joint % 3 === 0 && (boss.wear ?? 0) > .17 + joint * .029) {
+      ctx.strokeStyle = '#ae4655';
+      ctx.lineWidth = 2.1;
       ctx.beginPath();
       ctx.moveTo(-part.size * .23, -part.size * .16);
       ctx.lineTo(-part.size * .04, -part.size * .22);
       ctx.lineTo(part.size * .16, -part.size * .1);
       ctx.stroke();
     }
-    if ((tailMarker > 0 || tailStriking) && i >= 8) {
+    if ((tailMarker > 0 || tailStriking) && part.joint && part.index >= 8) {
       ctx.globalAlpha = opacity * (tailStriking ? .88 : tailMarker * .98);
       ctx.fillStyle = '#d7cc9d';
       ctx.fillRect(-part.size * .3, -part.size * .28, part.size * .52, 2.2);
@@ -2123,7 +2214,7 @@ function drawSerpent(boss) {
   const lunge = boss.attack === 'bite' ? Math.sin(attackProgress * Math.PI) : 0;
   const breath = Math.sin(boss.age * 4);
   const flinch = boss.impact ? clamp((boss.impact.until - state.time) / .12, 0, 1) : 0;
-  ctx.rotate(breath * .035 - (boss.attack === 'bite' ? charge * .13 : 0) + lunge * .12);
+  ctx.rotate((boss.headTilt ?? 0) + breath * .035 - (boss.attack === 'bite' ? charge * .13 : 0) + lunge * .12);
   if (boss.attack === 'bite' && charging) {
     ctx.fillStyle = '#59463b';
     ctx.beginPath();
@@ -2141,7 +2232,7 @@ function drawSerpent(boss) {
   const spit = boss.attack === 'venom' ? Math.sin(attackProgress * Math.PI) : 0;
   const jawAngle = -.02 + breath * .028 - charge * (boss.attack === 'bite' ? .19 : .06) -
     lunge * .24 - spit * .16 + flinch * .045;
-  if (mutated) drawArt(ctx, 'serpe-mutata', -46, -31 + Math.sin(boss.age * 4) * .8 - lunge * 2, 94, 56);
+  if (mutated) drawMutatedJaw(boss.deathJaw ?? lunge * .22);
   else drawSerpentJaw(jawAngle);
   drawSerpentWear(boss);
   if (boss.attack === 'bite' && charging) {
@@ -2167,6 +2258,27 @@ function drawSerpent(boss) {
   }
   ctx.restore();
   if (boss.moltOrigin && boss.phaseAge < 1.45) drawSerpentMolt(boss);
+}
+
+function drawMutatedJaw(angle) {
+  const jaw = [[-46, 8], [-32, 7], [-22, 7], [-13, 9], [-4, 17], [-13, 25], [-46, 25]];
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-59, -35, 115, 69);
+  ctx.moveTo(...jaw[0]);
+  for (const point of jaw.slice(1)) ctx.lineTo(...point);
+  ctx.closePath();
+  ctx.clip('evenodd');
+  drawArt(ctx, 'serpe-mutata', -46, -31, 94, 56);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(-7, 12);
+  ctx.rotate(-angle);
+  ctx.translate(7, -12);
+  tracePlate(jaw);
+  ctx.clip();
+  drawArt(ctx, 'serpe-mutata', -46, -31, 94, 56);
+  ctx.restore();
 }
 
 function drawMutatedSegment(size, ridge, index) {
@@ -2227,25 +2339,25 @@ function makeMutatedSegment(variant) {
 
 function drawSerpentWear(boss) {
   ctx.save();
-  for (const [index, [x, y, angle]] of [[-13, -7, -.52], [10, 7, -.62], [22, -9, -.42]].entries()) {
-    const revealed = smooth(((boss.wear ?? 0) - .16 - index * .21) / .16);
+  for (const [index, [x, y, angle]] of [[-13, -7, -.52], [10, 7, -.62], [22, -9, -.42], [14, -3, -.65]].entries()) {
+    const revealed = smooth(((boss.wear ?? 0) - .08 - index * .19) / .18);
     if (!revealed) continue;
     ctx.save();
     ctx.globalAlpha *= revealed * .83;
     ctx.translate(x, y);
     ctx.rotate(angle);
     ctx.lineCap = 'round';
-    ctx.lineWidth = 1.9;
-    ctx.strokeStyle = '#3b2637';
+    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = '#3c1428';
     ctx.beginPath();
-    ctx.moveTo(-3.6, 0);
-    ctx.quadraticCurveTo(-.3, .7, 3.6, -.4);
+    ctx.moveTo(-5.6, 0);
+    ctx.quadraticCurveTo(-.3, 1.1, 5.6, -.4);
     ctx.stroke();
-    ctx.lineWidth = .65;
-    ctx.strokeStyle = '#d09c85';
+    ctx.lineWidth = .85;
+    ctx.strokeStyle = '#e27779';
     ctx.beginPath();
-    ctx.moveTo(-3, .45);
-    ctx.quadraticCurveTo(0, 1.06, 2.45, .49);
+    ctx.moveTo(-4.3, .6);
+    ctx.quadraticCurveTo(0, 1.45, 4.1, .49);
     ctx.stroke();
     ctx.restore();
   }
@@ -2296,30 +2408,38 @@ function drawSerpentJaw(angle) {
 
 function drawBossWear(boss, marks) {
   const wear = boss.wear ?? 0;
+  const opacity = ctx.globalAlpha;
   ctx.save();
-  ctx.lineWidth = 1.4;
   for (const [index, [x, y]] of marks.entries()) {
-    const revealed = smooth((wear - (.06 + index * .135)) / .1);
+    const revealed = smooth((wear - (.035 + index * .115)) / .14);
     if (revealed <= 0) continue;
-    ctx.globalAlpha = revealed;
-    ctx.fillStyle = '#171e27';
-    tracePlate([[x - 8, y - 3], [x + 5, y - 6], [x + 9, y + 1], [x + 2, y + 6], [x - 7, y + 4]]);
-    ctx.fill();
-    ctx.strokeStyle = '#be9574';
+    const exposed = smooth((wear - .47 - index * .06) / .31);
+    ctx.globalAlpha = opacity * revealed;
+    ctx.lineWidth = 2.8 + exposed * 1.75;
+    ctx.strokeStyle = '#211923';
     ctx.beginPath();
-    ctx.moveTo(x - 8, y - 3);
+    ctx.moveTo(x - 9, y - 4);
+    ctx.lineTo(x - 3, y - 1);
     ctx.lineTo(x + 1, y - 2);
-    ctx.lineTo(x + 6, y + 3);
+    ctx.lineTo(x + 7, y + 4);
+    ctx.moveTo(x + 1, y - 2);
+    ctx.lineTo(x + 5, y - 5);
     ctx.stroke();
-    if (wear > .7 && index % 2 === 0) {
-      ctx.fillStyle = '#e6834b';
-      ctx.globalAlpha *= .48 + .42 * Math.sin(boss.age * 11 + index) ** 2;
-      ctx.fillRect(x, y, 3, 1.5);
-    }
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#f1b591';
+    ctx.beginPath();
+    ctx.moveTo(x - 8, y - 2.8);
+    ctx.lineTo(x - 3, y + .3);
+    ctx.lineTo(x + 1, y - .7);
+    ctx.lineTo(x + 6, y + 4.8);
+    ctx.stroke();
+    if (exposed > 0) drawDockLamp(x, y, 4.5, 1.5, '#ffc077',
+      exposed * (reducedEffects ? .56 : .41 + .45 * Math.sin(boss.age * 11 + index) ** 2));
   }
   if (boss.impact?.until > state.time) {
     const { x, y, until } = boss.impact;
-    ctx.globalAlpha = clamp((until - state.time) / .12, 0, 1) * (reducedEffects ? .42 : .82);
+    ctx.globalAlpha = opacity * clamp((until - state.time) / .12, 0, 1) * (reducedEffects ? .42 : .91);
+    ctx.lineWidth = 1.5;
     ctx.strokeStyle = '#ffe2b6';
     ctx.beginPath();
     ctx.moveTo(x - 3, y + 2);
@@ -2377,7 +2497,7 @@ function drawDockBoss(boss) {
   }
   drawArt(ctx, 'bacino-mobile', -57, -30, 114, 60);
   if (boss.phase === 2) drawDockExposedCore(boss, warning);
-  drawBossWear(boss, [[13, -12], [-26, 14], [30, 13], [-35, -5]]);
+  drawBossWear(boss, dockWearMarks);
   ctx.restore();
   drawSalvoCannons(boss);
   if (boss.armorOrigin && boss.phaseAge < 1.8) drawSheddingArmor(boss, dockArmor, 'bacino-mobile', [-57, -30, 114, 60]);
@@ -2825,6 +2945,15 @@ function drawParticles(s) {
     if (p.kind === 'smoke') continue;
     const remaining = p.life / p.maxLife;
     const speed = Math.hypot(p.vx, p.vy);
+    if (p.kind === 'blood') {
+      ctx.globalAlpha = smooth(remaining * 2.5) * .9;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, p.size * (1 + Math.min(.95, speed / 90)), p.size * .67,
+        Math.atan2(p.vy, p.vx), 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
     const trail = Math.min(.033, 8 / Math.max(1, speed)) * remaining;
     ctx.globalAlpha = remaining ** 1.28;
     ctx.strokeStyle = p.color;
@@ -3074,6 +3203,48 @@ function drawDefeatRing(x, y, age, color, flatten = 1) {
   ctx.restore();
 }
 
+function serpentDefeatPose(boss, age) {
+  const fall = smooth((age - .72) / 2.2);
+  const strength = (1 - smooth((age - 1.15) / 1.85)) * (reducedEffects ? .65 : 1);
+  const spasm = Math.sin(age * 19) * 7 * strength;
+  const arch = Math.sin(Math.PI * smooth(age / 1.3));
+  const settle = Math.max(0, H - 31 - boss.y);
+  const sink = smooth((age - 3.26) / 1.11);
+  const x = boss.x + 23 * fall - 15 * arch + spasm;
+  const y = boss.y + settle * fall - arch * 24 + spasm * .55 + 21 * sink;
+  const parts = boss.parts.map((part, i) => {
+    const fraction = (i + 1) / boss.parts.length;
+    const curlX = 83 * Math.sin(fraction * 2.7);
+    const curlY = -7 - 29 * Math.sin(fraction * Math.PI) + fraction * 10;
+    return { ...part, x: (part.x + x - boss.x) * (1 - fall) + (x + 17 + curlX) * fall,
+      y: (part.y + y - boss.y) * (1 - fall) + (y + curlY) * fall +
+        Math.sin(age * 14 - fraction * 9) * 21 * fraction * strength };
+  });
+  return { ...boss, x, y, parts, age: boss.age + age * strength, phaseAge: boss.phaseAge + age,
+    wear: 1, attack: 'venom', attackAge: 4, moltOrigin: null,
+    headTilt: .16 * fall - .31 * arch + spasm * .018,
+    deathJaw: (.14 + .28 * Math.sin(age * 8) ** 2) * strength - .18 * fall };
+}
+
+function drawSerpentDefeat(boss, age) {
+  const pose = serpentDefeatPose(boss, age);
+  const pooling = smooth((age - 1.45) / 1.6);
+  const fade = 1 - smooth((age - 3.52) / .86);
+  ctx.save();
+  ctx.globalAlpha *= fade * pooling;
+  const pool = ctx.createRadialGradient(pose.x + 7, H - 22, 1, pose.x + 7, H - 22, 34);
+  pool.addColorStop(0, '#731b2e');
+  pool.addColorStop(.59, '#53182bd6');
+  pool.addColorStop(1, '#3c142800');
+  ctx.fillStyle = pool;
+  ctx.beginPath();
+  ctx.ellipse(pose.x + 7, H - 22, 9 + pooling * 29, 1 + pooling * 4.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.globalAlpha *= fade;
+  drawSerpent(pose);
+}
+
 function drawBossDefeat(s, scene) {
   const { age, boss } = scene;
   const { x, y } = boss;
@@ -3095,34 +3266,20 @@ function drawBossDefeat(s, scene) {
     ctx.translate(x + fall * 18, y + fall * 86);
     ctx.rotate(fall * .61);
     drawArt(ctx, 'bacino-mobile', -57, -30, 114, 60);
+    drawBossWear(boss, dockWearMarks);
     drawDockLamp(-6, 0, 28, 4, '#aaffdf', (1 - fall) * (.54 + Math.sin(age * 20) * .21));
     ctx.restore();
     drawDefeatRing(x - 28, y + 64, age - 1.18, '#b8dbd4', .23);
     drawDefeatRing(x + 9, y + 79, age - 1.63, '#a6d6d4', .25);
   } else if (boss.kind === 'serpent') {
-    const roll = smooth(age / 2.4);
-    const parts = boss.parts.map((part, i) => ({ ...part,
-      x: part.x - Math.sin(roll * 2.5) * (i + 1) * 3.7,
-      y: part.y + roll * roll * 79 + Math.sin(i * .68 - age * 4) * roll * 24 }));
-    ctx.globalAlpha = 1 - smooth((age - 1.38) / 1.24);
-    drawSerpent({ ...boss, x: x + roll * 17, y: y + roll * roll * 74, attack: 'venom', attackAge: 4, parts });
-    ctx.globalAlpha = 1;
-    drawDefeatRing(x + 24, y + 66, age - 1.54, '#e7bf91', .27);
-    for (let i = 0; i < 10; i++) {
-      const flight = smooth((age - .45 - i * .041) / 1.2);
-      ctx.save();
-      ctx.globalAlpha = Math.sin(flight * Math.PI) * .85;
-      ctx.translate(x + i * 7 - flight * (10 + i * 2), y + Math.sin(i * 2) * flight * 35 + 50 * flight * flight);
-      ctx.rotate(flight * (3 - i * .3));
-      drawArt(ctx, 'serpe-segmento', -4, -2.8, 8, 5.6);
-      ctx.restore();
-    }
+    drawSerpentDefeat(boss, age);
   } else {
     ctx.save();
     ctx.globalAlpha = 1 - smooth((age - 1.02) / .37);
     ctx.translate(x + Math.sin(age * 19) * (reducedEffects ? 0 : age * 1.3), y + age * 6);
     drawArt(ctx, 'sentinella-corazzata', -45, -35, 92, 70);
     drawSentryCore(1.5);
+    drawBossWear(boss, sentryWearMarks);
     ctx.restore();
     for (const { points, vx, vy, spin } of armorPlates) {
       const release = Math.max(0, age - .42);
