@@ -185,7 +185,10 @@ function launch(practice = false, { level = selectedLevel, campaign = false, int
     state.special = 'bomb';
     for (const type of arsenal) state.ammo[type] = 9;
     state.targets = practiceTargets.map((slot) => ({ ...slot, respawnAt: state.time }));
-    state.pickups.push({ x: 209, y: 82, type: 'shield', demo: true });
+    for (const [type, x, y] of [['shield', 209, 82], ['seeker', 179, 132],
+      ['burst', 239, 170], ['ricochet', 185, 210]]) {
+      state.pickups.push({ x, y, type, demo: true });
+    }
     refreshPracticeTargets(state);
   } else if (state.level === 'cantiere') {
     state.gates = cantiere.gates.map((gate) => ({ ...gate, contacted: false }));
@@ -345,7 +348,8 @@ function cycleSpecial(direction) {
 
 function spawn(event) {
   if (event.pickup) {
-    state.pickups.push({ x: W + 12, y: event.y, type: event.pickup });
+    state.pickups.push({ x: event.briefing ? 302 : W + 12, y: event.y, type: event.pickup,
+      speed: event.briefing ? 43 : 58 });
     return;
   }
   const spec = roles[event.role];
@@ -1547,7 +1551,7 @@ function advance(dt) {
   s.hostile.push(...shrapnel);
   s.hostile = s.hostile.filter(({ x, y, spent }) => !spent && x > -12 && x < W + 12 && y > -12 && y < H + 12);
   for (const capsule of s.pickups) {
-    if (!capsule.demo) capsule.x -= 58 * dt;
+    if (!capsule.demo) capsule.x -= (capsule.speed ?? 58) * dt;
     if (Math.abs(capsule.x - s.x) < 18 && Math.abs(capsule.y - s.y) < 14) pickupCapsule(capsule);
   }
   s.pickups = s.pickups.filter((capsule) => !capsule.collected && capsule.x > -12);
@@ -3700,23 +3704,26 @@ function render(s = state) {
   for (const capsule of s.pickups) {
     const region = artRegions[capsule.type];
     const special = arsenal.includes(capsule.type);
+    const newAugment = !region && baseModules.includes(capsule.type);
     const scale = region ? (special ? 27 : 24) / Math.max(region.w, region.h) : 1;
-    const width = region ? Math.round(region.w * scale) : 24;
-    const height = region ? Math.round(region.h * scale) : 24;
+    const width = region ? Math.round(region.w * scale) : 29;
+    const height = region ? Math.round(region.h * scale) : 29;
     const x = capsule.x;
     const y = capsule.y + (reducedEffects ? 0 : Math.sin(time * 4 + capsule.y * .05) * 1.6);
     const breath = reducedEffects ? 0 : Math.sin(time * 2.2 + capsule.y * .04);
-    const radius = (special ? 25 : 22) + s.pickupPressure * 5 + breath * 1.4;
-    const strength = .49 + s.pickupPressure * .26 + breath * .048;
+    const radius = (newAugment ? 31 : special ? 25 : 22) + s.pickupPressure * 5 + breath * 1.4;
+    const strength = (newAugment ? .65 : .49) + s.pickupPressure * .26 + breath * .048;
     drawPickupHalo(x, y, specials[capsule.type].color, radius, strength);
     drawCapsuleIcon(capsule.type, x, y, width, height);
-    if (special) {
-      ctx.fillStyle = '#271a30';
-      ctx.fillRect(x - 19, y + 14, 38, 9);
-      ctx.fillStyle = '#ffe0fb';
-      ctx.textAlign = 'center';
+    if (special || newAugment) {
+      const label = special ? 'SPECIALE' : { seeker: 'LASER A RICERCA', burst: 'FRAMMENTAZIONE', ricochet: 'RIMBALZO' }[capsule.type];
       ctx.font = 'bold 7px monospace';
-      ctx.fillText('SPECIALE', x, y + 21);
+      const labelWidth = Math.max(38, Math.ceil(ctx.measureText(label).width) + 10);
+      ctx.fillStyle = special ? '#271a30' : '#10232cf2';
+      ctx.fillRect(x - labelWidth / 2, y + 15, labelWidth, 10);
+      ctx.fillStyle = special ? '#ffe0fb' : specials[capsule.type].color;
+      ctx.textAlign = 'center';
+      ctx.fillText(label, x, y + 22.5);
     }
   }
   drawParticles(s);
