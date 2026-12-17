@@ -82,6 +82,9 @@ const dockFleets = {
 
 const art = {};
 const artRegions = {};
+const crystalBlendCanvas = document.createElement('canvas');
+const crystalBlendContext = crystalBlendCanvas.getContext('2d');
+const mutatedSegments = [];
 const smokeTextures = new Map();
 const lightTextures = new Map();
 const lastPose = new WeakMap();
@@ -1466,15 +1469,7 @@ function panorama(time) {
   const dock = level === 'cantiere';
   const crystal = level === 'cintura';
   if (crystal && art[cintura.backdrop]) {
-    const sector = cintura.sectors[state?.sector ?? 0];
-    const index = cintura.sectors.findIndex((entry) => entry.backdrop === sector.backdrop);
-    const previous = cintura.sectors[index - 1];
-    if (previous && time - sector.start < 3 && previous.backdrop !== sector.backdrop) {
-      drawCrystalPanorama(art[previous.backdrop], time);
-      ctx.globalAlpha = smooth((time - sector.start) / 3);
-    }
-    drawCrystalPanorama(art[sector.backdrop], time);
-    ctx.globalAlpha = 1;
+    drawCrystalRoute(time);
   } else if (dock && art[cantiere.backdrop]) {
     const blend = smooth((time - 25) / 5);
     if (blend < 1) drawDockBackdrop(art[cantiere.backdrop], time / 31);
@@ -1535,16 +1530,56 @@ function drawAmbientMotes(time, color) {
   ctx.restore();
 }
 
-function drawCrystalPanorama(image, time) {
+const crystalBackdrops = cintura.sectors.filter((sector, i, sectors) => sector.backdrop !== sectors[i - 1]?.backdrop);
+
+function drawCrystalRoute(time) {
+  const index = crystalBackdrops.findLastIndex((sector) => sector.start <= time);
+  const current = crystalBackdrops[Math.max(0, index)];
+  const next = crystalBackdrops[index + 1];
+  drawCrystalPanorama(art[current.backdrop], time);
+  if (!next || index < 0) return;
+  const duration = next.backdrop === 'cintura-antro' ? 5 : 6;
+  const progress = smooth((time - next.start + duration) / duration);
+  if (!progress) return;
+  if (reducedEffects) {
+    ctx.save();
+    ctx.globalAlpha = progress;
+    drawCrystalPanorama(art[next.backdrop], time);
+    ctx.restore();
+    return;
+  }
+  if (crystalBlendCanvas.width !== canvas.width || crystalBlendCanvas.height !== canvas.height) {
+    crystalBlendCanvas.width = canvas.width;
+    crystalBlendCanvas.height = canvas.height;
+  }
+  const layer = crystalBlendContext;
+  layer.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+  layer.clearRect(0, 0, W, H);
+  drawCrystalPanorama(art[next.backdrop], time, layer);
+  const halfWidth = 100;
+  const edge = W + halfWidth - progress * (W + halfWidth * 2);
+  const mask = layer.createLinearGradient(edge - halfWidth, 0, edge + halfWidth, 0);
+  mask.addColorStop(0, '#fff0');
+  mask.addColorStop(.5, '#fff8');
+  mask.addColorStop(1, '#fff');
+  layer.save();
+  layer.globalCompositeOperation = 'destination-in';
+  layer.fillStyle = mask;
+  layer.fillRect(0, 0, W, H);
+  layer.restore();
+  ctx.drawImage(crystalBlendCanvas, 0, 0, W, H);
+}
+
+function drawCrystalPanorama(image, time, target = ctx) {
   const tile = W * 1.65;
   const travel = time * 28;
   const first = Math.floor(travel / tile);
   for (let index = first; index <= first + 1; index++) {
-    ctx.save();
-    ctx.translate(index * tile - travel + (index % 2 ? tile : 0), 0);
-    if (index % 2) ctx.scale(-1, 1);
-    ctx.drawImage(image, 0, 0, tile + .75, H);
-    ctx.restore();
+    target.save();
+    target.translate(index * tile - travel + (index % 2 ? tile : 0), 0);
+    if (index % 2) target.scale(-1, 1);
+    target.drawImage(image, 0, 0, tile, H);
+    target.restore();
   }
 }
 
@@ -2033,9 +2068,10 @@ function drawSerpent(boss) {
   const tailStriking = boss.attack === 'tail' && boss.released && boss.attackAge < config.windup + config.action;
   const tailMarker = boss.attack === 'tail' ? charge : 0;
   const mutated = boss.phase === 2;
+  const opacity = ctx.globalAlpha;
   const spine = [{ x: boss.x + 19, y: boss.y }, ...boss.parts];
   ctx.save();
-  ctx.strokeStyle = boss.phase === 2 ? '#262334' : '#343c32';
+  ctx.strokeStyle = mutated ? '#52283f' : '#343c32';
   ctx.lineWidth = 9;
   ctx.lineJoin = 'round';
   ctx.beginPath();
@@ -2049,29 +2085,21 @@ function drawSerpent(boss) {
     const next = boss.parts[i + 1] ?? part;
     ctx.save();
     ctx.translate(part.x, part.y);
-    ctx.rotate(Math.atan2(next.y - previous.y, next.x - previous.x));
+    const tangent = Math.atan2(next.y - previous.y, next.x - previous.x);
+    ctx.rotate(mutated ? Math.atan2(Math.sin(tangent), Math.abs(Math.cos(tangent))) * .56 : tangent);
+    if (mutated && Math.cos(tangent) < 0) ctx.scale(-1, 1);
     const ridge = charging && boss.attack === 'scale' ? charge * 4 : 0;
-    if (mutated && i % 2 === 0) {
-      ctx.fillStyle = '#813f46';
-      tracePlate([[-part.size * .36, 1], [-part.size * .08, -part.size * .71], [part.size * .23, -2]]);
-      ctx.fill();
-      ctx.strokeStyle = '#edb76b';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-    }
-    if (!mutated || i % 3 !== 0) {
-      drawArt(ctx, 'serpe-segmento', -part.size / 2, -part.size * .42 - ridge, part.size, part.size * .84);
+    if (mutated) {
+      const growth = smooth((boss.phaseAge - i * .038) / .64);
+      if (growth < 1) {
+        ctx.globalAlpha = opacity * (1 - growth);
+        drawArt(ctx, 'serpe-segmento', -part.size / 2, -part.size * .42 - ridge, part.size, part.size * .84);
+      }
+      ctx.globalAlpha = opacity * growth;
+      drawMutatedSegment(part.size, ridge, i);
+      ctx.globalAlpha = opacity;
     } else {
-      ctx.filter = 'saturate(.6) hue-rotate(235deg) brightness(.77)';
-      drawArt(ctx, 'serpe-segmento', -part.size * .46, -part.size * .38, part.size * .92, part.size * .76);
-      ctx.filter = 'none';
-      ctx.strokeStyle = '#c28a60';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(-part.size * .28, -part.size * .12);
-      ctx.lineTo(-part.size * .05, -part.size * .21);
-      ctx.lineTo(part.size * .16, -part.size * .12);
-      ctx.stroke();
+      drawArt(ctx, 'serpe-segmento', -part.size / 2, -part.size * .42 - ridge, part.size, part.size * .84);
     }
     if (i % 3 === 0 && (boss.wear ?? 0) > .27 + i * .027) {
       ctx.strokeStyle = '#d1be92';
@@ -2083,7 +2111,7 @@ function drawSerpent(boss) {
       ctx.stroke();
     }
     if ((tailMarker > 0 || tailStriking) && i >= 8) {
-      ctx.globalAlpha = tailStriking ? .88 : tailMarker * .98;
+      ctx.globalAlpha = opacity * (tailStriking ? .88 : tailMarker * .98);
       ctx.fillStyle = '#d7cc9d';
       ctx.fillRect(-part.size * .3, -part.size * .28, part.size * .52, 2.2);
     }
@@ -2102,47 +2130,131 @@ function drawSerpent(boss) {
     ctx.ellipse(19, 8, 11 + charge * 12, 9 + charge * 7, .14, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#c99f75';
-    ctx.globalAlpha = charge * .66;
+    ctx.globalAlpha = opacity * charge * .66;
     for (let i = 0; i < 4; i++) {
       ctx.beginPath();
       ctx.ellipse(14 + i * 6, 8, 4, 8 + charge * (6 - i), .3, .18, Math.PI * .83);
       ctx.stroke();
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = opacity;
   }
   const spit = boss.attack === 'venom' ? Math.sin(attackProgress * Math.PI) : 0;
   const jawAngle = -.02 + breath * .028 - charge * (boss.attack === 'bite' ? .19 : .06) -
     lunge * .24 - spit * .16 + flinch * .045;
   if (mutated) drawArt(ctx, 'serpe-mutata', -46, -31 + Math.sin(boss.age * 4) * .8 - lunge * 2, 94, 56);
   else drawSerpentJaw(jawAngle);
-  drawBossWear(boss, [[8, -9], [19, 1], [-19, -10], [24, 9]], true);
+  drawSerpentWear(boss);
   if (boss.attack === 'bite' && charging) {
-    ctx.globalAlpha = charge * .54;
+    ctx.globalAlpha = opacity * charge * .54;
     ctx.strokeStyle = '#d6a17a';
     for (let i = 0; i < 3; i++) {
       ctx.beginPath();
       ctx.ellipse(19 + i * 5, 9, 3.5, 8 + charge * (5 - i), .3, .4, Math.PI * .83);
       ctx.stroke();
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = opacity;
   }
   if (boss.attack === 'venom' && charging) {
-    ctx.globalAlpha = charge * .66;
-    ctx.fillStyle = '#a8bd59';
+    const poison = ctx.createRadialGradient(-19, 6, 0, -19, 6, 9);
+    poison.addColorStop(0, '#dbeb9a');
+    poison.addColorStop(.42, '#92ad47a0');
+    poison.addColorStop(1, '#697d3800');
+    ctx.globalAlpha = opacity * charge * .86;
+    ctx.fillStyle = poison;
     ctx.beginPath();
-    ctx.ellipse(-13, 8, 3 + charge * 7, 2 + charge * 3, -.24, 0, Math.PI * 2);
+    ctx.ellipse(-19, 7, 3 + charge * 7, 2 + charge * 3, -.24, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#c9cb7b';
-    ctx.fillRect(-28, 8, 3, 3);
-  }
-  const blink = Math.max(0, 1 - Math.abs((boss.age % 4.7) - 3.8) / .12);
-  if (blink > 0) {
-    ctx.globalAlpha = blink;
-    ctx.fillStyle = '#666448';
-    ctx.fillRect(-18, -4, 5, 3);
   }
   ctx.restore();
   if (boss.moltOrigin && boss.phaseAge < 1.45) drawSerpentMolt(boss);
+}
+
+function drawMutatedSegment(size, ridge, index) {
+  const variant = index % 2 ? 0 : index < 3 ? 1 : 2;
+  const sprite = mutatedSegments[variant] ??= makeMutatedSegment(variant);
+  ctx.drawImage(sprite, -16 * size / 32, -25 * size / 32 - ridge, size * 39 / 32, size * 38 / 32);
+}
+
+function makeMutatedSegment(variant) {
+  const sprite = document.createElement('canvas');
+  sprite.width = 234;
+  sprite.height = 228;
+  const ctx = sprite.getContext('2d');
+  ctx.save();
+  ctx.setTransform(6, 0, 0, 6, 96, 150);
+  const skin = ctx.createLinearGradient(0, -8, 0, 12);
+  skin.addColorStop(0, '#302439');
+  skin.addColorStop(.59, '#4d344c');
+  skin.addColorStop(1, '#7b362f');
+  ctx.fillStyle = skin;
+  ctx.beginPath();
+  ctx.ellipse(0, 1, 15, 11, -.07, 0, Math.PI * 2);
+  ctx.fill();
+  if (variant) {
+    const images = art['serpe-mutata'];
+    const x = -6;
+    const y = variant === 1 ? -24 : -20;
+    const width = variant === 1 ? 27 : 24;
+    const height = -5 - y;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(width / 385, height / 145);
+    tracePlate([[1, 141], [36, 111], [89, 61], [176, 21], [266, 1], [339, 8], [385, 40],
+      [331, 31], [252, 39], [176, 69], [122, 114], [103, 145], [62, 129]], ctx);
+    ctx.clip();
+    ctx.drawImage(images, 958, 4, 385, 145, 0, 0, 385, 145);
+    ctx.restore();
+  }
+  for (const [x, y, width, height] of [[-13, 2, 26, 10], [-12, -9, 29, 13]]) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(width / 420, height / 184);
+    tracePlate([[0, 85], [84, 36], [184, 12], [279, 44], [420, 2], [394, 73],
+      [329, 138], [225, 180], [135, 157], [53, 146]], ctx);
+    ctx.clip();
+    ctx.drawImage(art['serpe-mutata'], 1050, 337, 420, 184, 0, 0, 420, 184);
+    ctx.strokeStyle = '#d39352';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(48, 143);
+    ctx.bezierCurveTo(170, 179, 276, 208, 413, 33);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+  return sprite;
+}
+
+function drawSerpentWear(boss) {
+  ctx.save();
+  for (const [index, [x, y, angle]] of [[-13, -7, -.52], [10, 7, -.62], [22, -9, -.42]].entries()) {
+    const revealed = smooth(((boss.wear ?? 0) - .16 - index * .21) / .16);
+    if (!revealed) continue;
+    ctx.save();
+    ctx.globalAlpha *= revealed * .83;
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 1.9;
+    ctx.strokeStyle = '#3b2637';
+    ctx.beginPath();
+    ctx.moveTo(-3.6, 0);
+    ctx.quadraticCurveTo(-.3, .7, 3.6, -.4);
+    ctx.stroke();
+    ctx.lineWidth = .65;
+    ctx.strokeStyle = '#d09c85';
+    ctx.beginPath();
+    ctx.moveTo(-3, .45);
+    ctx.quadraticCurveTo(0, 1.06, 2.45, .49);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (boss.impact?.until > state.time) {
+    const { x, y, until } = boss.impact;
+    const opacity = clamp((until - state.time) / .12, 0, 1);
+    drawDockLamp(x, y, 2.4, 1, '#edcaa0', opacity * .55);
+  }
+  ctx.restore();
 }
 
 function drawSerpentMolt(boss) {
@@ -2182,24 +2294,24 @@ function drawSerpentJaw(angle) {
   ctx.restore();
 }
 
-function drawBossWear(boss, marks, organic = false) {
+function drawBossWear(boss, marks) {
   const wear = boss.wear ?? 0;
   ctx.save();
-  ctx.lineWidth = organic ? 1 : 1.4;
+  ctx.lineWidth = 1.4;
   for (const [index, [x, y]] of marks.entries()) {
     const revealed = smooth((wear - (.06 + index * .135)) / .1);
     if (revealed <= 0) continue;
     ctx.globalAlpha = revealed;
-    ctx.fillStyle = organic ? '#514739' : '#171e27';
+    ctx.fillStyle = '#171e27';
     tracePlate([[x - 8, y - 3], [x + 5, y - 6], [x + 9, y + 1], [x + 2, y + 6], [x - 7, y + 4]]);
     ctx.fill();
-    ctx.strokeStyle = organic ? '#dcc698' : '#be9574';
+    ctx.strokeStyle = '#be9574';
     ctx.beginPath();
     ctx.moveTo(x - 8, y - 3);
     ctx.lineTo(x + 1, y - 2);
     ctx.lineTo(x + 6, y + 3);
     ctx.stroke();
-    if (!organic && wear > .7 && index % 2 === 0) {
+    if (wear > .7 && index % 2 === 0) {
       ctx.fillStyle = '#e6834b';
       ctx.globalAlpha *= .48 + .42 * Math.sin(boss.age * 11 + index) ** 2;
       ctx.fillRect(x, y, 3, 1.5);
@@ -2208,7 +2320,7 @@ function drawBossWear(boss, marks, organic = false) {
   if (boss.impact?.until > state.time) {
     const { x, y, until } = boss.impact;
     ctx.globalAlpha = clamp((until - state.time) / .12, 0, 1) * (reducedEffects ? .42 : .82);
-    ctx.strokeStyle = organic ? '#f5e1b5' : '#ffe2b6';
+    ctx.strokeStyle = '#ffe2b6';
     ctx.beginPath();
     ctx.moveTo(x - 3, y + 2);
     ctx.lineTo(x + 3, y - 2);
@@ -2309,11 +2421,11 @@ function drawDockExposedCore(boss, warning) {
   drawDockLamp(-6, 0, 22, 3, '#fff9dd', .22 + warning * .65);
 }
 
-function tracePlate(points) {
-  ctx.beginPath();
-  ctx.moveTo(...points[0]);
-  for (const point of points.slice(1)) ctx.lineTo(...point);
-  ctx.closePath();
+function tracePlate(points, target = ctx) {
+  target.beginPath();
+  target.moveTo(...points[0]);
+  for (const point of points.slice(1)) target.lineTo(...point);
+  target.closePath();
 }
 
 function drawSentryCore(age) {
