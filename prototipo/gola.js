@@ -38,13 +38,16 @@ const gola = {
   supplies: [
     { at: 2.8, pickup: 'double', y: 81 },
     { at: 11, pickup: 'shield', y: 190 },
+    { at: 14.2, pickup: 'seeker', y: 168 },
     { at: 19, pickup: 'fan', y: 109 },
     { at: 27, pickup: 'ray', y: 207 },
     { at: 35, pickup: 'repair', y: 72 },
     { at: 43, pickup: 'ion', y: 177 },
+    { at: 46.5, pickup: 'burst', y: 119 },
     { at: 50.5, pickup: 'life', y: 117 },
     { at: 59, pickup: 'rate', y: 208 },
     { at: 68, pickup: 'double', y: 74 },
+    { at: 72.8, pickup: 'ricochet', y: 205 },
     { at: 77, pickup: 'shield', y: 163 },
     { at: 82, pickup: 'wave', y: 105 }
   ]

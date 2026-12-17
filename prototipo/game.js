@@ -56,10 +56,27 @@ const specials = {
   double: { name: 'Doppio', glyph: 'D', color: '#71e6ff' },
   fan: { name: 'Ventaglio', glyph: 'F', color: '#71e6ff' },
   ion: { name: 'Ioni', glyph: 'I', color: '#71e6ff' },
+  seeker: { name: 'Laser a ricerca', glyph: 'L', color: '#a9dbff' },
+  burst: { name: 'Cariche a frammentazione', glyph: 'C', color: '#ffac81' },
+  ricochet: { name: 'Rimbalzo', glyph: 'R', color: '#e5c091' },
   life: { name: 'Vita extra', glyph: '+', color: '#ffdd83' }
 };
 const arsenal = ['missile', 'ray', 'wave', 'bomb', 'swarm'];
-const baseModules = ['double', 'fan', 'ion'];
+const baseModules = ['double', 'fan', 'ion', 'seeker', 'burst', 'ricochet'];
+const balance = {
+  gola: { boss: [220, 285], hull: [8, 10, 15, 11, 27], speed: 1, interval: 1 },
+  cantiere: { boss: [290, 365], hull: [15, 18, 24, 19, 39], speed: 1.07, interval: .83 },
+  cintura: { boss: [365, 450], hull: [23, 26, 34, 28, 54], speed: 1.12, interval: .70 }
+};
+const armorClasses = {
+  drift: 0, dive: 1, turret: 2, skimmer: 3, carrier: 4, welder: 1,
+  forge: 2, wraith: 3, guard: 4, viper: 1, scale: 2
+};
+const baseChassis = () => ({
+  shield: 0, rate: 0, special: 'missile',
+  ammo: { missile: 1, ray: 0, wave: 0, bomb: 0, swarm: 0 },
+  modules: Object.fromEntries(baseModules.map((type) => [type, 0]))
+});
 const stockButtons = new Map();
 const roles = {
   drift: { hp: 6, speed: 67, sprite: 'enemy1' },
@@ -88,7 +105,7 @@ const mutatedSegments = [];
 const smokeTextures = new Map();
 const lightTextures = new Map();
 const lastPose = new WeakMap();
-const movingLayers = ['enemies', 'bolts', 'hostile', 'pickups', 'particles', 'effects', 'explosions'];
+const movingLayers = ['enemies', 'bolts', 'hostile', 'pickups', 'particles', 'effects', 'explosions', 'reactive'];
 const pickupRegions = {
   shield: ['pickup-status', 107, 189, 346, 339],
   repair: ['pickup-status', 659, 199, 315, 314],
@@ -155,11 +172,10 @@ function launch(practice = false, { level = selectedLevel, campaign = false, int
   state = {
     ship: carry?.ship ?? ships[selected], sector: practice ? 2 : 0, practice, campaign, level: practice ? 'gola' : level,
     transitStyle: carry?.transitStyle ?? $('transit-style').value,
-    x: 85, y: 135, lives: 3, health: 3, shield: 0, rate: 0, score: 0, special: 'missile',
-    ammo: { missile: 1, ray: 0, wave: 0, bomb: 0, swarm: 0 },
-    modules: { double: 0, fan: 0, ion: 0 },
+    x: 85, y: 135, lives: 3, health: 3, score: 0, ...baseChassis(),
     time: 0, next: 0, gun: 0, invincible: 0, ray: null, pulse: 0,
-    bolts: [], hostile: [], enemies: [], pickups: [], explosions: [], effects: [], particles: [],
+    bolts: [], hostile: [], enemies: [], pickups: [], explosions: [], effects: [], particles: [], reactive: [],
+    salvage: [], fireCount: 0, triggerAt: 0,
     droneLaunch: null, plasmaLaunch: null, fxSeed: 637, pickupPressure: 0,
     pitch: 0, thrust: 0, shieldTestIndex: 0,
     boss: null, bossArrived: false, notice: '', noticeTime: 0
@@ -186,6 +202,7 @@ function launch(practice = false, { level = selectedLevel, campaign = false, int
     for (const key of ['lives', 'health', 'shield', 'rate', 'score', 'special']) state[key] = carry[key];
     state.ammo = { ...carry.ammo };
     state.modules = { ...carry.modules };
+    state.salvage = pendingSalvage(carry).map(({ type }, i) => ({ type, at: 1.2 + i * 1.65 }));
   }
   if (intro && !practice) state.cinematic = { kind: 'arrival', age: 0 };
   mode = 'playing';
@@ -225,7 +242,7 @@ function beginSortie() {
 function previewTransit(style) {
   launch(true);
   state.ship = ships[1];
-  state.modules = { double: 2, fan: 2, ion: 2 };
+  state.modules = Object.fromEntries(baseModules.map((type) => [type, 2]));
   state.shield = 2;
   state.rate = 2;
   state.transitStyle = style;
@@ -332,12 +349,16 @@ function spawn(event) {
     return;
   }
   const spec = roles[event.role];
+  const tuning = balance[state.level];
+  const max = state.practice ? spec.hp : tuning.hull[armorClasses[event.role]];
+  const pace = state.practice ? 1 : tuning.interval;
   const fleet = state.level === 'cantiere' ? dockFleets[cantiere.zones[state.sector].faction] : null;
   const heavy = ['carrier', 'turret', 'forge', 'guard'].includes(event.role);
   state.enemies.push({
     x: W + 18, y: event.y, base: event.y, role: event.role, age: 0, vy: 0,
-    hp: spec.hp, speed: spec.speed, sprite: fleet ? (heavy ? fleet.heavy : fleet.light) : spec.sprite,
-    fleet, heavy, drop: event.drop, transport: event.transport, pending: 1.05
+    hp: max, max, speed: spec.speed * (state.practice ? 1 : tuning.speed),
+    sprite: fleet ? (heavy ? fleet.heavy : fleet.light) : spec.sprite,
+    fleet, heavy, pace, drop: event.drop, transport: event.transport, pending: 1.05 * pace
   });
 }
 
@@ -364,7 +385,9 @@ function moveEnemy(enemy, dt) {
   let speed = enemy.speed;
   if (enemy.role === 'viper' || enemy.role === 'scale') {
     const armored = enemy.role === 'scale';
-    enemy.y = enemy.base + Math.sin(age * (armored ? 2.6 : 4.1)) * (armored ? 14 : 31) * smooth(age / .55);
+    const pursuit = armored ? 0 : clamp(state.y - enemy.base, -51, 51) * smooth((age - .25) / 1.38);
+    enemy.track = (enemy.track ?? 0) + (pursuit - (enemy.track ?? 0)) * (1 - Math.exp(-3.4 * dt));
+    enemy.y = enemy.base + enemy.track + Math.sin(age * (armored ? 2.6 : 4.1)) * (armored ? 14 : 29) * smooth(age / .55);
     if (armored) speed *= 1 - .63 * smooth((age - 1) / .55) * (1 - smooth((age - 2.7) / .55));
   } else if (enemy.role === 'drift') {
     enemy.y = enemy.base + Math.sin(age * 3.65) * 23 * smooth(age / .55);
@@ -397,39 +420,39 @@ function moveEnemy(enemy, dt) {
     if (enemy.role === 'viper' || enemy.role === 'scale') {
       if (enemy.role === 'viper') aimedShot(enemy.x - 12, enemy.y, 111, 0, 'venom');
       else for (const offset of [-.24, .24]) aimedShot(enemy.x - 12, enemy.y, 121, offset, 'scale');
-      enemy.pending += enemy.role === 'viper' ? 1.7 : 2.35;
+      enemy.pending += (enemy.role === 'viper' ? 1.7 : 2.35) * enemy.pace;
       return;
     }
     sparks(state, enemy.x - 12, enemy.y, 4, enemy.fleet?.lightColor ?? '#faac6e', -1, 50);
     if (enemy.role === 'drift') {
       state.hostile.push({ x: enemy.x - 12, y: enemy.y, vx: -123, vy: 0, style: 'orb', age: 0 });
-      enemy.pending += 2.45;
+      enemy.pending += 2.45 * enemy.pace;
     } else if (enemy.role === 'dive') {
       aimedShot(enemy.x - 12, enemy.y, 174, 0, 'needle');
-      enemy.pending += 1.7;
+      enemy.pending += 1.7 * enemy.pace;
     } else if (enemy.role === 'turret') {
       for (const offset of [-.35, 0, .35]) aimedShot(enemy.x - 12, enemy.y, 88, offset, 'seed');
-      enemy.pending += 1.6;
+      enemy.pending += 1.6 * enemy.pace;
     } else if (enemy.role === 'skimmer') {
       const direction = enemy.base < H / 2 ? 1 : -1;
       state.hostile.push({
         x: enemy.x - 12, y: enemy.y, vx: -145, vy: direction * 44,
         curve: direction * 62, style: 'spark', age: 0
       });
-      enemy.pending += 1.42;
+      enemy.pending += 1.42 * enemy.pace;
     } else if (enemy.role === 'welder' || enemy.role === 'wraith') {
       for (const offset of [-.13, .13]) {
         aimedShot(enemy.x - 12, enemy.y, enemy.role === 'wraith' ? 166 : 131, offset, 'needle');
       }
-      enemy.pending += 2.0;
+      enemy.pending += 2 * enemy.pace;
     } else if (enemy.role === 'forge' || enemy.role === 'guard') {
       for (const offset of [-.31, 0, .31]) aimedShot(enemy.x - 14, enemy.y, 116, offset, 'seed');
-      enemy.pending += 2.3;
+      enemy.pending += 2.3 * enemy.pace;
     } else {
       for (const vy of [-44, 44]) {
         state.hostile.push({ x: enemy.x - 14, y: enemy.y, vx: -69, vy, style: 'orb', age: 0 });
       }
-      enemy.pending += 1.95;
+      enemy.pending += 1.95 * enemy.pace;
     }
   }
 }
@@ -466,6 +489,7 @@ function moveBoss(dt) {
   const movement = Math.min(1, boss.phaseAge / 1.25);
   const destination = 137 + Math.sin(boss.phaseAge * (second ? 1.15 : .84)) * (second ? 62 : 34);
   boss.y = boss.entryY + (destination - boss.entryY) * movement;
+  if (boss.attack === 'lance' && boss.windup > .72) boss.lanceTarget = { x: state.x, y: state.y };
   if (boss.windup > 0) return;
 
   if (boss.attack === 'gate') {
@@ -477,9 +501,22 @@ function moveBoss(dt) {
       const [x, y] = sentryPorts[index];
       aimedShot(boss.x + x, boss.y + y, 143, offset, 'needle');
     }
-    boss.attack = 'gate';
-    boss.gateIndex = (boss.gateIndex + 1) % 3;
-    boss.windup = 1.9;
+    boss.attack = 'lance';
+    boss.windup = 1.62;
+  } else if (boss.attack === 'lance') {
+    const [dx, dy] = sentryPorts[1];
+    const x = boss.x + dx;
+    const y = boss.y + dy;
+    const target = boss.lanceTarget ?? state;
+    const aim = Math.atan2(target.y - y, target.x - x);
+    for (const spread of second ? [-.095, 0, .095] : [0]) {
+      state.hostile.push({ x, y, vx: Math.cos(aim + spread) * 250,
+        vy: Math.sin(aim + spread) * 250, style: 'lance', age: 0 });
+    }
+    sparks(state, x, y, 15, '#ffe1a0', -1, 125);
+    boss.attack = second ? 'gate' : 'fan';
+    boss.gateIndex = ((boss.gateIndex ?? 0) + 1) % 3;
+    boss.windup = second ? 1.7 : 1.78;
   } else {
     const center = clamp(Math.atan2(state.y - boss.y, Math.max(45, boss.x - state.x)), -.47, .47);
     for (const [index, offset] of [[0, -.41], [0, -.20], [1, 0], [2, .20], [2, .41]]) {
@@ -487,7 +524,8 @@ function moveBoss(dt) {
       const angle = center + offset;
       state.hostile.push({ x: boss.x + x, y: boss.y + y, vx: -99 * Math.cos(angle), vy: 99 * Math.sin(angle), style: 'seed', age: 0 });
     }
-    boss.windup = 2.45;
+    boss.attack = 'lance';
+    boss.windup = 2.25;
   }
 }
 
@@ -501,7 +539,16 @@ function moveDockBoss(boss, dt) {
   boss.x = Math.max(394 - 24 * sweep, 548 - boss.age * 67);
   boss.y = 137 + Math.sin(boss.age * .84) * (31 + 16 * sweep) * smooth((boss.age - 1.7) / 1.1);
   if (boss.windup > 0) return;
-  if (boss.attack === 'arms') {
+  if (boss.attack === 'mines') {
+    for (const [i, sign] of (second ? [-1, 0, 1] : [-1, 1]).entries()) {
+      const { x, y } = dockArmMuzzle(boss, sign || boss.firingSide || 1);
+      state.hostile.push({ x, y, vx: -110 - i * 10, vy: sign * 36, style: 'mine', age: 0,
+        fuse: 1.16 + i * .23, fragments: second ? 7 : 5 });
+      sparks(state, x, y, 8, '#aaffdc', -1, 72);
+    }
+    boss.attack = 'arms';
+    boss.windup = second ? 2.2 : 2.5;
+  } else if (boss.attack === 'arms') {
     for (const sign of dockFiringArms(boss)) {
       const { x, y } = dockArmMuzzle(boss, sign);
       sparks(state, x, y, 14, '#ffc58f', -1, 92);
@@ -515,8 +562,8 @@ function moveDockBoss(boss, dt) {
     boss.safeLane = second ? ({ 83: 137, 137: 191, 191: 83 })[boss.safeLane] :
       boss.safeLane === 83 ? 191 : 83;
     if (second) boss.firingSide *= -1;
-    boss.attack = 'arms';
-    boss.windup = second ? 1.75 : 2.35;
+    boss.attack = 'mines';
+    boss.windup = second ? 1.65 : 2.15;
   }
 }
 
@@ -612,12 +659,13 @@ function dockCharge(boss) {
 }
 
 const serpentPatterns = {
-  1: ['venom', 'bite', 'scale', 'tail'],
-  2: ['tail', 'venom', 'bite', 'scale', 'bite']
+  1: ['venom', 'bite', 'scale', 'tail', 'spines'],
+  2: ['tail', 'venom', 'bite', 'spines', 'scale', 'bite']
 };
 const serpentAttackTimes = {
   venom: { windup: 1.12, action: .52, recovery: .72 },
   scale: { windup: 1.14, action: .58, recovery: .78 },
+  spines: { windup: 1.36, action: .68, recovery: .72 },
   bite: { windup: 1.85, action: .86, recovery: 1 },
   tail: { windup: 2.12, action: 1.05, recovery: 1.05 }
 };
@@ -693,7 +741,7 @@ function moveSerpent(boss, dt) {
   }
   if (boss.attackAge >= config.windup && !boss.released) {
     boss.released = true;
-    if (boss.attack === 'venom' || boss.attack === 'scale') releaseSerpentShot(boss);
+    if (['venom', 'scale', 'spines'].includes(boss.attack)) releaseSerpentShot(boss);
   }
   if (boss.phase === 2 && boss.attack === 'venom' && boss.released &&
       boss.attackAge >= config.windup + .29 && !boss.secondSpit) {
@@ -716,6 +764,14 @@ function releaseSerpentShot(boss) {
       aimedShot(boss.x - 26, boss.y + 3, 112, angle, 'venom');
     }
     sparks(state, boss.x - 26, boss.y + 3, 10, '#a3b85e', -1, 62);
+  } else if (boss.attack === 'spines') {
+    const direction = (boss.markY ?? boss.y) > boss.y ? 1 : -1;
+    for (const [i, index] of [1, 3, 5, 7, 9].entries()) {
+      const part = boss.parts[index];
+      state.hostile.push({ x: Math.min(W - 9, part.x), y: part.y,
+        vx: -126 - i * 4, vy: direction * (20 + i * 10), curve: direction * (25 + i * 12), style: 'scale', age: 0 });
+      sparks(state, Math.min(W - 5, part.x), part.y - 5, 4, '#e8c19a', 0, 59);
+    }
   } else {
     const side = boss.markY < boss.y ? -1 : 1;
     for (const [index, angle] of [-.27, -.12, .05, .24, .39].entries()) {
@@ -729,7 +785,7 @@ function releaseSerpentShot(boss) {
 function enrageSerpent(boss) {
   boss.phase = 2;
   boss.phaseAge = 0;
-  boss.hp = boss.max = 172;
+  boss.hp = boss.max = balance.cintura.boss[1];
   boss.attackIndex = 0;
   boss.attack = serpentPatterns[2][0];
   boss.attackAge = -.65;
@@ -787,7 +843,7 @@ function damageTarget(target, damage, impactX = target.x - 16, impactY = target.
 function exposeDockCore(boss) {
   boss.phase = 2;
   boss.phaseAge = 0;
-  boss.hp = boss.max = 195;
+  boss.hp = boss.max = balance.cantiere.boss[1];
   boss.attack = 'wake';
   boss.windup = 2.55;
   boss.safeLane = 137;
@@ -804,7 +860,7 @@ function exposeSentryCore(target) {
   target.phase = 2;
   target.phaseAge = 0;
   target.entryY = target.y;
-  target.hp = target.max = 255;
+  target.hp = target.max = balance.gola.boss[1];
   target.windup = 2.15;
   target.attack = 'gate';
   target.salvo = null;
@@ -818,7 +874,7 @@ function exposeSentryCore(target) {
 function previewSentry() {
   launch(true);
   state.enemies.length = 0;
-  state.boss = { x: 398, y: 138, hp: 180, max: 180, age: 0, phase: 1, phaseAge: 0,
+  state.boss = { x: 398, y: 138, hp: balance.gola.boss[0], max: balance.gola.boss[0], age: 0, phase: 1, phaseAge: 0,
     windup: 2.75, attack: 'fan', preview: true };
   announceSector('Fase 1 · Corazza', 1);
 }
@@ -1080,6 +1136,18 @@ function fireBase(s) {
     for (const sign of [-1, 1]) fire(sign * 8, sign * (42 + i * 36), 'fan');
   }
   if (s.modules.ion) fire(-3, 0, 'ion', s.modules.ion, s.modules.ion + 1);
+  const volley = s.fireCount++;
+  if (s.modules.seeker && volley % (5 - s.modules.seeker) === 0) {
+    fire(0, 0, 'seeker', s.modules.seeker === 2 ? 3 : 2);
+    s.bolts.at(-1).missile = true;
+  }
+  if (s.modules.burst && volley % (7 - s.modules.burst) === 0) {
+    fire(0, 0, 'burst', 2);
+    s.bolts.at(-1).radius = s.modules.burst === 2 ? 40 : 30;
+  }
+  if (s.modules.ricochet && volley % 4 === 1) {
+    fire(-3, -18, 'ricochet', 2, 1 + s.modules.ricochet);
+  }
   s.gun = .19 / (1 + s.rate * .22);
 }
 
@@ -1089,7 +1157,7 @@ function pickupCapsule(capsule) {
   else if (capsule.type === 'shield') s.shield = Math.min(3, s.shield + 1);
   else if (capsule.type === 'repair') s.health = Math.min(3, s.health + 2);
   else if (capsule.type === 'rate') s.rate = Math.min(3, s.rate + 1);
-  else if (baseModules.includes(capsule.type)) s.modules[capsule.type] = Math.min(2, s.modules[capsule.type] + 1);
+  else if (baseModules.includes(capsule.type)) s.modules[capsule.type] = Math.min(2, (s.modules[capsule.type] ?? 0) + 1);
   else s.ammo[capsule.type] = Math.min(9, s.ammo[capsule.type] + 1);
   s.install = .28;
   s.pickupCue = { type: capsule.type, until: s.time + 1.2 };
@@ -1163,6 +1231,10 @@ function fireDamageTest(target) {
   $(target === 'shield' ? 'test-shield' : 'test-damage').blur();
 }
 
+function pendingSalvage(s) {
+  return [...s.pickups.filter((pickup) => pickup.salvage), ...s.salvage];
+}
+
 function advanceDestruction(s, dt) {
   s.destruction.age += dt;
   for (const blast of s.explosions) blast.time += dt;
@@ -1172,8 +1244,24 @@ function advanceDestruction(s, dt) {
   if (s.destruction.final) {
     finish(false);
   } else {
+    const equipment = baseChassis();
+    const recover = pendingSalvage(s)
+      .filter(({ type }) => type !== 'shield').map(({ type }) => ({ type, rank: 0 }));
+    for (const [type, count] of [...baseModules.map((type) => [type, s.modules[type] ?? 0]),
+      ['rate', s.rate], ...arsenal.map((type) => [type, s.ammo[type] - equipment.ammo[type]])]) {
+      for (let i = 0; i < count; i++) recover.push({ type, rank: i });
+    }
+    recover.sort((a, b) => a.rank - b.rank);
+    s.salvage = [{ type: 'shield' }, ...recover].map(({ type }, i) => ({ type, at: s.time + .6 + i * 1.65 }));
+    s.pickups = s.pickups.filter((pickup) => !pickup.salvage);
+    Object.assign(s, equipment, { x: 85, y: 135, ray: null, plasmaLaunch: null, droneLaunch: null,
+      pitch: 0, thrust: 0, pulse: 0, fireCount: 0, gun: 0, install: 0, pickupCue: null, shieldDischarge: null });
+    s.bolts.length = 0;
+    s.hostile.length = 0;
+    s.reactive.length = 0;
+    resetInput();
     s.health = 3;
-    s.invincible = 1.45;
+    s.invincible = 2.2;
     s.destruction = null;
   }
 }
@@ -1183,8 +1271,9 @@ function startBossDefeat(s) {
   s.score += 1800;
   s.boss = null;
   s.clearAt = s.time;
+  s.salvage = pendingSalvage(s);
   s.cinematic = { kind: 'defeat', age: 0, boss, burst: 0 };
-  for (const key of ['hostile', 'bolts', 'enemies', 'pickups', 'explosions', 'effects', 'particles']) s[key].length = 0;
+  for (const key of ['hostile', 'bolts', 'enemies', 'pickups', 'explosions', 'effects', 'particles', 'reactive']) s[key].length = 0;
   s.ray = s.droneLaunch = s.plasmaLaunch = null;
   resetInput();
   showFlightHud(false);
@@ -1321,6 +1410,12 @@ function advance(dt) {
   else if (s.level === 'cintura') advanceCintura(s);
   else if (!s.practice) advanceLevel(s);
   else if (!s.boss?.preview) refreshPracticeTargets(s);
+  advanceReactive(s, dt);
+  if (s.salvage[0]?.at <= s.time && s.pickups.filter((pickup) => pickup.salvage).length < 3) {
+    const sequence = s.salvage.shift();
+    const y = clamp(s.y + (s.salvage.length % 2 ? -1 : 1) * (22 + s.salvage.length % 3 * 13), 49, 228);
+    s.pickups.push({ x: Math.min(W + 12, Math.max(s.x + 98, 243)), y, type: sequence.type, salvage: true });
+  }
   if (held('Space') && s.gun <= 0) fireBase(s);
   if (specialPressed) {
     useSpecial();
@@ -1339,12 +1434,13 @@ function advance(dt) {
     if (bolt.style === 'swarm') bolt.vx = 66 + 154 * smooth(bolt.age / .36);
     if (bolt.style === 'missile') bolt.vx = 136 + 63 * smooth(bolt.age / .4);
     if (bolt.missile && (bolt.style !== 'swarm' || bolt.age > .28)) {
-      const target = targets.filter((t) => t.hp > 0 && t.x > bolt.x - 7)
+      const target = targets.filter((t) => t.hp > 0 && t.x > bolt.x - 7 && !bolt.targetsHit?.has(t))
         .reduce((near, t) => !near || Math.hypot(t.x - bolt.x, t.y - bolt.y) <
           Math.hypot(near.x - bolt.x, near.y - bolt.y) ? t : near, null);
       if (target) {
-        const steering = clamp((target.y - bolt.y) * 4.5, -127, 127);
-        bolt.vy = (bolt.vy || 0) + (steering - (bolt.vy || 0)) * (1 - Math.exp(-6 * dt));
+        const laser = bolt.style === 'seeker';
+        const steering = clamp((target.y - bolt.y) * (laser ? 7 : 4.5), laser ? -235 : -127, laser ? 235 : 127);
+        bolt.vy = (bolt.vy || 0) + (steering - (bolt.vy || 0)) * (1 - Math.exp(-(laser ? 16 : 6) * dt));
       }
     }
     const before = bolt.x;
@@ -1364,10 +1460,35 @@ function advance(dt) {
           break;
         }
         damageTarget(target, bolt.damage, bolt.x, bolt.y);
+        if (bolt.style === 'burst') {
+          s.effects.push({ kind: 'burst', x: bolt.x, y: bolt.y, radius: bolt.radius, age: 0 });
+          sparks(s, bolt.x, bolt.y, 13, specials.burst.color, 0, 86);
+          if (bolt.radius >= 40) triggerEnvironment(s, bolt.x, bolt.y);
+          for (const neighbor of targets) {
+            if (neighbor !== target && neighbor.hp > 0 && Math.hypot(neighbor.x - bolt.x, neighbor.y - bolt.y) < bolt.radius) {
+              damageTarget(neighbor, 2, bolt.x, bolt.y);
+            }
+          }
+          bolt.spent = true;
+          break;
+        }
         if (specialProjectiles[bolt.style]) sparks(s, bolt.x, bolt.y, 12, '#aee2d4', 0, 100);
         bolt.targetsHit?.add(target);
         if (!bolt.pierce || --bolt.pierce <= 0) {
           bolt.spent = true;
+          break;
+        }
+        if (bolt.style === 'ricochet') {
+          const next = targets.find((other) => other.hp > 0 && !bolt.targetsHit.has(other) &&
+            other.x > bolt.x + 8 && Math.hypot(other.x - bolt.x, other.y - bolt.y) < 125);
+          bolt.missile = Boolean(next);
+          if (next) {
+            const speed = 335;
+            const angle = Math.atan2(next.y - bolt.y, next.x - bolt.x);
+            bolt.vx = Math.max(130, Math.cos(angle) * speed);
+            bolt.vy = clamp(Math.sin(angle) * speed, -235, 235);
+          }
+          sparks(s, bolt.x, bolt.y, 5, specials.ricochet.color, 1, 66);
           break;
         }
       }
@@ -1379,6 +1500,7 @@ function advance(dt) {
     if (enemy.hp <= 0) {
       s.score += roles[enemy.role].points ?? 100;
       if (enemy.transport) s.transportDown = true;
+      if (enemy.transport) triggerEnvironment(s, enemy.x, enemy.y);
       s.explosions.push({ x: enemy.x, y: enemy.y, time: 0, size: 32 });
       sparks(s, enemy.x, enemy.y, enemy.role === 'carrier' ? 26 : 15, '#f4a36f', 0, 106);
       emitSmoke(s, enemy.x, enemy.y, enemy.heavy ? 4 : 2, true);
@@ -1391,6 +1513,7 @@ function advance(dt) {
   });
 
   const ring = s.shield ? shieldGeometry(s) : null;
+  const shrapnel = [];
   for (const shot of s.hostile) {
     if (shot.spent) continue;
     shot.age += dt;
@@ -1401,6 +1524,15 @@ function advance(dt) {
     }
     shot.x += shot.vx * dt;
     shot.y += shot.vy * dt;
+    if (shot.style === 'mine' && shot.age >= shot.fuse) {
+      for (let i = 0; i < shot.fragments; i++) {
+        const angle = i * Math.PI * 2 / shot.fragments + .21;
+        shrapnel.push({ x: shot.x, y: shot.y, vx: 92 * Math.cos(angle), vy: 92 * Math.sin(angle), style: 'slag', age: 0 });
+      }
+      sparks(s, shot.x, shot.y, 14, '#9de7d1', 0, 86);
+      shot.spent = true;
+      continue;
+    }
     if (shot.style === 'venom') shot.vy += 15 * dt;
     if ((shot.curve || shot.style === 'needle') &&
         Math.floor(shot.age * 14) !== Math.floor((shot.age - dt) * 14)) {
@@ -1412,6 +1544,7 @@ function advance(dt) {
       shot.spent = true;
     }
   }
+  s.hostile.push(...shrapnel);
   s.hostile = s.hostile.filter(({ x, y, spent }) => !spent && x > -12 && x < W + 12 && y > -12 && y < H + 12);
   for (const capsule of s.pickups) {
     if (!capsule.demo) capsule.x -= 58 * dt;
@@ -1474,7 +1607,7 @@ function advanceDock(s, previousX) {
   }
   if (s.time < cantiere.bossAt || s.bossArrived) return;
   s.bossArrived = true;
-  s.boss = { kind: 'dock', x: 548, y: 137, hp: 165, max: 165, age: 0, phase: 1, phaseAge: 0, windup: 3.2,
+  s.boss = { kind: 'dock', x: 548, y: 137, hp: balance.cantiere.boss[0], max: balance.cantiere.boss[0], age: 0, phase: 1, phaseAge: 0, windup: 3.2,
     attack: 'arms', safeLane: 83 };
   announceSector('Bacino mobile · Ingresso in arena', 2.7);
 }
@@ -1509,7 +1642,7 @@ function advanceLevel(s) {
   while (s.next < opening.length && opening[s.next].at <= s.time) spawn(opening[s.next++]);
   if (s.time < gola.bossAt || s.bossArrived) return;
   s.boss = {
-    x: W + 52, y: 137, entryY: 137, hp: 180, max: 180, age: 0,
+    x: W + 52, y: 137, entryY: 137, hp: balance.gola.boss[0], max: balance.gola.boss[0], age: 0,
     phase: 1, phaseAge: 0, windup: 2.75, attack: 'fan', gateIndex: 0
   };
   s.bossArrived = true;
@@ -1525,7 +1658,7 @@ function advanceCintura(s) {
   while (s.next < cintura.events.length && cintura.events[s.next].at <= s.time) spawn(cintura.events[s.next++]);
   if (s.time < cintura.bossAt || s.bossArrived) return;
   s.bossArrived = true;
-  s.boss = { kind: 'serpent', x: W + 58, y: 137, hp: 140, max: 140, phase: 1, phaseAge: 0,
+  s.boss = { kind: 'serpent', x: W + 58, y: 137, hp: balance.cintura.boss[0], max: balance.cintura.boss[0], phase: 1, phaseAge: 0,
     age: 0, attack: 'venom', attackIndex: 0, attackAge: -1.65, parts: [] };
   announceSector('Serpe di Vetro', 2);
 }
@@ -1543,6 +1676,101 @@ function detonate(s, bolt, targets) {
   }
   for (const shot of s.hostile) {
     if (Math.hypot(shot.x - bolt.x, shot.y - bolt.y) < 60) shot.spent = true;
+  }
+  triggerEnvironment(s, bolt.x, bolt.y);
+}
+
+function triggerEnvironment(s, x, y) {
+  if (s.practice || s.time < s.triggerAt) return;
+  const kind = { gola: 'slag', cantiere: 'steam', cintura: 'rock' }[s.level];
+  if ((kind === 'slag' && y < 112) || (kind === 'steam' && y < 132)) return;
+  s.triggerAt = s.time + 8;
+  const offsets = kind === 'rock' ? [-49, 0, 48] : kind === 'slag' ? [-26, 22] : [0];
+  for (const [i, offset] of offsets.entries()) {
+    const column = clamp(x + offset, 21, W - 21);
+    s.reactive.push({ kind, x: column, age: -i * .24, radius: kind === 'rock' ? 8 + (i % 2) * 4 : 9 + i * 2, contact: false });
+  }
+}
+
+function reactivePose(hazard) {
+  const active = hazard.age - 1.1;
+  if (hazard.kind === 'rock') return { active, y: active < 0 ? 21 : 21 + active * 62 + active ** 2 * 142 };
+  if (hazard.kind === 'slag') return { active, y: 244 - smooth(active / .78) * 130 };
+  return { active, y: 236 - smooth(active / .72) * 107 };
+}
+
+function advanceReactive(s, dt) {
+  for (const hazard of s.reactive) {
+    hazard.age += dt;
+    const { active, y } = reactivePose(hazard);
+    const rock = hazard.kind === 'rock';
+    const bottom = hazard.kind === 'steam' ? 235 : 249;
+    if (active > 0 && !hazard.contact && Math.abs(hazard.x - s.x) < hazard.radius + 3 &&
+        (rock ? Math.abs(y - s.y) < hazard.radius + 5 :
+          active < 1.25 && s.y >= y && s.y < bottom)) {
+      hitPlayer(hazard.x, rock ? y : s.y);
+      hazard.contact = true;
+    }
+    if (rock && y >= 252 && !hazard.landed) {
+      hazard.landed = true;
+      sparks(s, hazard.x, 248, 13, '#cc9ecc', 0, 73);
+      emitSmoke(s, hazard.x, 248, 4, true);
+    }
+  }
+  s.reactive = s.reactive.filter((hazard) => hazard.age < (hazard.kind === 'rock' ? 2.45 : 2.62));
+}
+
+function drawReactive(s) {
+  for (const hazard of s.reactive) {
+    if (hazard.age < 0) continue;
+    const { kind, x, radius } = hazard;
+    const { active, y } = reactivePose(hazard);
+    const rock = kind === 'rock';
+    const anchor = rock ? 21 : kind === 'steam' ? 236 : 244;
+    const color = rock ? '#dda0fa' : kind === 'steam' ? '#bdebf4' : '#ffc180';
+    ctx.save();
+    if (active < 0) {
+      const charge = smooth(hazard.age / 1.1);
+      drawDockLamp(x, anchor, radius * 2, 2.5, color, .3 + charge * .66);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = .3 + charge * .5;
+      for (let i = 0; i < 6; i++) {
+        const offset = (i * 13 % 15) - 7;
+        const dust = (hazard.age * (39 + i * 4) + i * 7) % (rock ? 53 : 27);
+        ctx.fillRect(x + offset, anchor + dust * (rock ? 1 : -1), 1.5, 2);
+      }
+    } else if (rock && !hazard.landed) {
+      const tail = Math.min(37, 7 + active * 37);
+      drawPickupHalo(x, y - tail * .55, '#a685a7', tail, .22);
+      ctx.translate(x, y);
+      ctx.rotate(active * (radius > 9 ? -2.25 : 2));
+      ctx.scale(radius, radius);
+      ctx.fillStyle = '#3e2f52';
+      tracePlate([[-1, -.32], [-.36, -.94], [.63, -.8], [1, .08], [.39, .87], [-.63, .63]]);
+      ctx.fill();
+      ctx.fillStyle = '#906cac';
+      tracePlate([[-1, -.32], [-.36, -.94], [.63, -.8], [.17, -.22], [-.52, .23]]);
+      ctx.fill();
+      ctx.fillStyle = '#bc88d2';
+      tracePlate([[-.36, -.91], [.49, -.77], [-.32, -.51]]);
+      ctx.fill();
+    } else if (!rock) {
+      const jet = (1 - smooth((active - 1.05) / .45)) * smooth(active / .23);
+      const height = Math.max(1, anchor - y);
+      ctx.globalAlpha = jet * (kind === 'steam' ? .74 : .9);
+      const plume = ctx.createLinearGradient(0, anchor, 0, y);
+      plume.addColorStop(0, color);
+      plume.addColorStop(.4, kind === 'steam' ? '#80ced980' : '#f97a44b0');
+      plume.addColorStop(1, color + '00');
+      ctx.fillStyle = plume;
+      ctx.beginPath();
+      ctx.moveTo(x - radius, anchor);
+      ctx.quadraticCurveTo(x - radius * 1.8, anchor - height * .48, x, y - 13);
+      ctx.quadraticCurveTo(x + radius * 1.6, anchor - height * .42, x + radius, anchor);
+      ctx.fill();
+      drawDockLamp(x, anchor - 3, radius * 2, 4, color, .74);
+    }
+    ctx.restore();
   }
 }
 
@@ -2065,6 +2293,13 @@ function drawModules(target, s, saetta) {
       target.fillRect(13, -2, 7 + s.modules.ion, 1);
     }
   }
+  for (const [type, x, y] of [['seeker', 7, -7], ['burst', 0, 7], ['ricochet', -14, -7]]) {
+    if (!s.modules[type]) continue;
+    target.fillStyle = '#293f47';
+    target.fillRect(x - 1, y - 2, 8, 4);
+    target.fillStyle = specials[type].color;
+    target.fillRect(x, y - .5, 3 + s.modules[type], 1);
+  }
   if (s.shield) {
     if (saetta) drawArt(target, 'generator', -13, -3, 11);
     else {
@@ -2128,17 +2363,15 @@ function drawBoss(boss) {
   drawArt(ctx, 'sentinella-corazzata', -45, -35, 92, 70);
   if (boss.phase === 2) drawSentryCore(boss.phaseAge);
   drawBossWear(boss, sentryWearMarks);
-  if (!boss.preview && boss.windup < .58 && boss.attack !== 'gate') {
+  if (!boss.preview && boss.windup < .72 && boss.attack !== 'gate') {
     for (const [index, [x, y]] of sentryPorts.entries()) {
       if (boss.attack === 'cross' && index === 1) continue;
-      const charge = smooth((.58 - boss.windup) / .58);
-      drawDockLamp(x, y, 5 + charge * 4, 4 + charge * 2, '#ffc477', .32 + charge * .66);
+      if (boss.attack === 'lance' && index !== 1) continue;
+      const charge = smooth((.72 - boss.windup) / .72);
+      drawDockLamp(x, y, 5 + charge * 4, 4 + charge * 2,
+        boss.attack === 'lance' ? '#fff1aa' : '#ffc477', .32 + charge * .66);
     }
   }
-  ctx.fillStyle = '#24141b';
-  ctx.fillRect(-40, -44, 80, 4);
-  ctx.fillStyle = boss.phase === 1 ? '#f7a878' : '#ff6850';
-  ctx.fillRect(-40, -44, 80 * boss.hp / boss.max, 4);
   ctx.restore();
   if (!boss.preview && boss.phase === 2) drawSalvoCannons(boss);
   if (boss.armorOrigin && boss.phaseAge < 1.8) drawSheddingArmor(boss);
@@ -2178,7 +2411,7 @@ function drawSerpent(boss) {
     const tangent = Math.atan2(next.y - previous.y, next.x - previous.x);
     ctx.rotate(Math.atan2(Math.sin(tangent), Math.abs(Math.cos(tangent))) * (mutated ? .56 : .86));
     if (Math.cos(tangent) < 0) ctx.scale(-1, 1);
-    const ridge = charging && boss.attack === 'scale' ? charge * 4 : 0;
+    const ridge = charging && ['scale', 'spines'].includes(boss.attack) ? charge * 4 : 0;
     if (mutated) {
       const growth = smooth((boss.phaseAge - part.index * .038) / .64);
       if (growth < 1) {
@@ -2501,14 +2734,15 @@ function drawDockBoss(boss) {
   ctx.restore();
   drawSalvoCannons(boss);
   if (boss.armorOrigin && boss.phaseAge < 1.8) drawSheddingArmor(boss, dockArmor, 'bacino-mobile', [-57, -30, 114, 60]);
-  if (boss.attack === 'arms' && warning > 0) {
-    for (const sign of dockFiringArms(boss)) {
+  if (['arms', 'mines'].includes(boss.attack) && warning > 0) {
+    const mines = boss.attack === 'mines';
+    for (const sign of mines ? [-1, 1] : dockFiringArms(boss)) {
       const { x, y } = dockArmMuzzle(boss, sign);
       for (let i = 0; i < 3; i++) {
-        drawDockLamp(x + 6 + i * 6, y - sign * (2 + i * 2), 4, 2, '#ffb664',
+        drawDockLamp(x + 6 + i * 6, y - sign * (2 + i * 2), 4, 2, mines ? '#87f7c7' : '#ffb664',
           clamp(warning * 1.8 - (.5 - i * .2), 0, .9));
       }
-      drawDockLamp(x, y, 8, 3, '#fff0bd', warning);
+      drawDockLamp(x, y, 8, 3, mines ? '#c1ffe4' : '#fff0bd', warning);
     }
   }
 }
@@ -2609,7 +2843,8 @@ const shotStyles = {
   ion: ['#ae96ff', 11, 1.55], missile: ['#ffc466', 6, 2.6],
   swarm: ['#a6caff', 4.5, 2.4], bomb: ['#ffc78b', 6, 5],
   orb: ['#ff7848', 3.2, 3.2], seed: ['#ffb04c', 5, 3.5], needle: ['#ff96df', 8, 1.7],
-  spark: ['#ed9a65', 5.5, 2.8]
+  spark: ['#ed9a65', 5.5, 2.8], lance: ['#ffe2a1', 18, 2.1], slag: ['#98d7ce', 3.8, 2.5],
+  seeker: ['#8edbff', 16, 1.25], burst: ['#ff9b72', 4.4, 3.8], ricochet: ['#ecc88b', 8, 2.15]
 };
 
 function drawShot(shot) {
@@ -2617,11 +2852,40 @@ function drawShot(shot) {
     drawOrganicShot(shot);
     return;
   }
+  if (shot.style === 'mine') {
+    ctx.save();
+    ctx.translate(shot.x, shot.y);
+    ctx.rotate(shot.age * 4);
+    ctx.fillStyle = '#224149';
+    ctx.strokeStyle = '#8ed6c4';
+    ctx.lineWidth = 1.15;
+    tracePlate([[-6, 0], [-4, -4], [4, -4], [6, 0], [4, 4], [-4, 4]]);
+    ctx.fill();
+    ctx.stroke();
+    drawDockLamp(0, 0, 3, 2.5, '#d6ffda', .48 + .45 * smooth(shot.age / shot.fuse));
+    ctx.restore();
+    return;
+  }
   const [color, long, wide] = shotStyles[shot.style];
   ctx.save();
   ctx.translate(shot.x, shot.y);
   const angle = Math.atan2(shot.vy || 0, shot.vx);
   ctx.rotate(angle);
+  if (shot.style === 'seeker' || shot.style === 'lance') {
+    const beam = ctx.createLinearGradient(-long * 1.65, 0, long, 0);
+    beam.addColorStop(0, color + '00');
+    beam.addColorStop(.55, color);
+    beam.addColorStop(1, '#fff9e6');
+    ctx.strokeStyle = beam;
+    ctx.lineWidth = wide * 1.35;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-long * 1.65, 0);
+    ctx.lineTo(long, 0);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
   if (shot.curve) {
     ctx.strokeStyle = '#ffc89588';
     ctx.lineWidth = 1.4;
@@ -2885,7 +3149,8 @@ function drawSpecialEffects(s) {
     const progress = effect.age / duration;
     if (progress < 0 || progress >= 1) continue;
     const color = impact || aftershock || effect.kind === 'muzzle' ? '#ffd59f' : specials[effect.kind].color;
-    const radius = impact ? 7 + 57 * (1 - (1 - progress) ** 2) : aftershock ? 17 + 65 * progress : 4 + 17 * progress;
+    const radius = effect.kind === 'burst' ? 5 + effect.radius * smooth(progress) :
+      impact ? 7 + 57 * (1 - (1 - progress) ** 2) : aftershock ? 17 + 65 * progress : 4 + 17 * progress;
     ctx.globalAlpha = (1 - progress) * (reducedEffects ? .45 : .85);
     ctx.strokeStyle = color;
     ctx.lineWidth = impact ? 4 * (1 - progress) + 1 : aftershock ? 1 : 2;
@@ -3050,11 +3315,12 @@ function drawPickupCue(s) {
   const cue = s.pickupCue;
   if (!cue || cue.until <= s.time) return;
   const remaining = cue.until - s.time;
-  const { name, color } = specials[cue.type];
+  const { color } = specials[cue.type];
+  const name = specials[cue.type].name + (baseModules.includes(cue.type) ? ' · ' + s.modules[cue.type] + '/2' : '');
   const region = artRegions[cue.type];
-  const scale = 17 / Math.max(region.w, region.h);
-  const iconWidth = Math.round(region.w * scale);
-  const iconHeight = Math.round(region.h * scale);
+  const scale = region ? 17 / Math.max(region.w, region.h) : 1;
+  const iconWidth = region ? Math.round(region.w * scale) : 17;
+  const iconHeight = region ? Math.round(region.h * scale) : 17;
   ctx.save();
   ctx.font = 'bold 9px monospace';
   ctx.textAlign = 'left';
@@ -3066,9 +3332,46 @@ function drawPickupCue(s) {
   ctx.fillRect(x, y, width, 22);
   ctx.fillStyle = color;
   ctx.fillRect(x, y, 2, 22);
-  drawArt(ctx, cue.type, x + Math.round((26 - iconWidth) / 2), y + Math.round((22 - iconHeight) / 2), iconWidth, iconHeight);
+  drawCapsuleIcon(cue.type, x + 13, y + 11, iconWidth, iconHeight);
   ctx.fillStyle = '#fff0df';
   ctx.fillText(name, x + 26, y + 14);
+  ctx.restore();
+}
+
+function drawCapsuleIcon(type, x, y, width, height) {
+  if (artRegions[type]) {
+    drawArt(ctx, type, x - width / 2, y - height / 2, width, height);
+    return;
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(width / 24, height / 24);
+  ctx.fillStyle = '#14242d';
+  ctx.strokeStyle = specials[type].color;
+  ctx.lineWidth = 1.25;
+  tracePlate([[-10, -5], [-5, -10], [5, -10], [10, -5], [10, 5], [5, 10], [-5, 10], [-10, 5]]);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  if (type === 'seeker') {
+    ctx.moveTo(-6, 4);
+    ctx.quadraticCurveTo(-3, -5, 5, -3);
+    ctx.moveTo(2, -6);
+    ctx.lineTo(5, -3);
+    ctx.lineTo(1, 0);
+  } else if (type === 'burst') {
+    for (let i = 0; i < 6; i++) {
+      const angle = i * Math.PI / 3;
+      ctx.moveTo(Math.cos(angle) * 2.8, Math.sin(angle) * 2.8);
+      ctx.lineTo(Math.cos(angle) * 6.5, Math.sin(angle) * 6.5);
+    }
+  } else {
+    ctx.moveTo(-6, 4);
+    ctx.lineTo(-2, -4);
+    ctx.lineTo(2, 2);
+    ctx.lineTo(6, -4);
+  }
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -3096,12 +3399,15 @@ function drawTransitModules(s, outward, retracted) {
     { rank: s.modules.ion, x: 21, y: -13, width: 15, color: '#c4bcff' },
     { rank: s.shield, x: 33, y: -15, width: 13, color: '#81f8de' },
     { rank: s.rate, x: 25, y: 17, width: 11, color: '#f7be83' },
+    { rank: s.modules.seeker, x: 20, y: -7, width: 10, color: specials.seeker.color },
+    { rank: s.modules.burst, x: 36, y: 12, width: 12, color: specials.burst.color },
+    { rank: s.modules.ricochet, x: 49, y: -1, width: 9, color: specials.ricochet.color },
     { rank: s.lives > 3, x: 14, y: -22, width: 8, color: '#ffe1a0' },
     { rank: s.ammo[s.special], x: 41, y: -6, width: 12, color: specials[s.special].color }
   ];
   for (const [index, { type, rank, x, y, width, color }] of slots.entries()) {
     if (!rank) continue;
-    const amount = smooth((retracted - index * .028) / .82);
+    const amount = smooth((retracted - index * .018) / .82);
     ctx.save();
     ctx.globalAlpha *= 1 - amount;
     for (const sign of [-1, 1]) {
@@ -3339,6 +3645,7 @@ function render(s = state) {
     drawDockHazards(s);
     drawDockSupports(time);
   }
+  drawReactive(s);
   if (s.boss) drawBoss(s.boss);
   for (const enemy of s.enemies) {
     const size = enemy.role === 'carrier' || enemy.role === 'scale' ? 42 :
@@ -3376,7 +3683,7 @@ function render(s = state) {
       ctx.fillStyle = '#1b2633';
       ctx.fillRect(x - 13, y + 10, 26, 9);
       ctx.fillStyle = '#efa86c';
-      ctx.fillRect(x - 10, y + 13, 20 * enemy.hp / roles.carrier.hp, 3);
+      ctx.fillRect(x - 10, y + 13, 20 * enemy.hp / enemy.max, 3);
       ctx.font = 'bold 8px monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffe0a9';
@@ -3386,23 +3693,23 @@ function render(s = state) {
       ctx.fillStyle = '#211829';
       ctx.fillRect(enemy.x - 12, enemy.y - size / 2 - 5, 24, 2);
       ctx.fillStyle = '#e9b38b';
-      ctx.fillRect(enemy.x - 12, enemy.y - size / 2 - 5, 24 * enemy.hp / roles[enemy.role].hp, 2);
+      ctx.fillRect(enemy.x - 12, enemy.y - size / 2 - 5, 24 * enemy.hp / enemy.max, 2);
     }
   }
   drawSpecialEffects(s);
   for (const capsule of s.pickups) {
     const region = artRegions[capsule.type];
     const special = arsenal.includes(capsule.type);
-    const scale = (special ? 27 : 24) / Math.max(region.w, region.h);
-    const width = Math.round(region.w * scale);
-    const height = Math.round(region.h * scale);
+    const scale = region ? (special ? 27 : 24) / Math.max(region.w, region.h) : 1;
+    const width = region ? Math.round(region.w * scale) : 24;
+    const height = region ? Math.round(region.h * scale) : 24;
     const x = capsule.x;
     const y = capsule.y + (reducedEffects ? 0 : Math.sin(time * 4 + capsule.y * .05) * 1.6);
     const breath = reducedEffects ? 0 : Math.sin(time * 2.2 + capsule.y * .04);
     const radius = (special ? 25 : 22) + s.pickupPressure * 5 + breath * 1.4;
     const strength = .49 + s.pickupPressure * .26 + breath * .048;
     drawPickupHalo(x, y, specials[capsule.type].color, radius, strength);
-    drawArt(ctx, capsule.type, x - width / 2, y - height / 2, width, height);
+    drawCapsuleIcon(capsule.type, x, y, width, height);
     if (special) {
       ctx.fillStyle = '#271a30';
       ctx.fillRect(x - 19, y + 14, 38, 9);

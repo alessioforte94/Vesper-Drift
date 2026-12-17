@@ -1,5 +1,21 @@
 'use strict';
 
+const dockReinforcements = [
+  [5.5, 'drift', 81, 132, 192, 154, 104, 207],
+  [10, 'dive', 64, 197, 149, 73, 179, 120],
+  [15, 'skimmer', 201, 69, 184, 82, 145, 75],
+  [24, 'drift', 72, 131, 195, 117, 204, 148],
+  [29, 'welder', 71, 199, 110, 178, 92, 207],
+  [35.2, 'skimmer', 190, 64, 157, 73, 207, 151],
+  [40, 'welder', 74, 186, 128, 203, 87, 143],
+  [46.5, 'welder', 87, 172, 206, 75, 141, 181],
+  [53.8, 'drift', 195, 69, 110, 169, 75, 207],
+  [59.4, 'wraith', 72, 198, 129, 199, 86, 157],
+  [65.2, 'welder', 189, 73, 111, 206, 173, 82],
+  [71.4, 'wraith', 197, 66, 104, 164, 82, 188],
+  [76.6, 'guard', 92, 176, 128, 209, 113, 160]
+];
+
 const cantiere = {
   backdrop: 'cantiere-marea',
   bossAt: 85,
@@ -70,5 +86,11 @@ const cantiere = {
     { at: 74, pickup: 'repair', y: 141 },
     { at: 75.5, pickup: 'shield', y: 124 },
     { at: 77.5, pickup: 'missile', y: 169 }
-  ]
+  ].concat([
+    { at: 13.2, pickup: 'seeker', y: 176 },
+    { at: 42, pickup: 'burst', y: 144 },
+    { at: 56.8, pickup: 'ricochet', y: 171 }
+  ], dockReinforcements.flatMap(([at, role, ...lanes]) => lanes.map((y, i) => ({
+    at: at + i * .72, role, y
+  })))).sort((a, b) => a.at - b.at)
 };
