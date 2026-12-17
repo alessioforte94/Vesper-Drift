@@ -63,6 +63,9 @@ const specials = {
 };
 const arsenal = ['missile', 'ray', 'wave', 'bomb', 'swarm'];
 const baseModules = ['double', 'fan', 'ion', 'seeker', 'burst', 'ricochet'];
+const augmentIcons = new Map([
+  ['seeker', null], ['burst', null], ['ricochet', null]
+]);
 const balance = {
   gola: { boss: [220, 285], hull: [8, 10, 15, 11, 27], speed: 1, interval: 1 },
   cantiere: { boss: [290, 365], hull: [15, 18, 24, 19, 39], speed: 1.07, interval: .83 },
@@ -348,8 +351,7 @@ function cycleSpecial(direction) {
 
 function spawn(event) {
   if (event.pickup) {
-    state.pickups.push({ x: event.briefing ? 302 : W + 12, y: event.y, type: event.pickup,
-      speed: event.briefing ? 43 : 58 });
+    state.pickups.push({ x: W + 12, y: event.y, type: event.pickup });
     return;
   }
   const spec = roles[event.role];
@@ -1551,7 +1553,7 @@ function advance(dt) {
   s.hostile.push(...shrapnel);
   s.hostile = s.hostile.filter(({ x, y, spent }) => !spent && x > -12 && x < W + 12 && y > -12 && y < H + 12);
   for (const capsule of s.pickups) {
-    if (!capsule.demo) capsule.x -= (capsule.speed ?? 58) * dt;
+    if (!capsule.demo) capsule.x -= 58 * dt;
     if (Math.abs(capsule.x - s.x) < 18 && Math.abs(capsule.y - s.y) < 14) pickupCapsule(capsule);
   }
   s.pickups = s.pickups.filter((capsule) => !capsule.collected && capsule.x > -12);
@@ -3347,36 +3349,72 @@ function drawCapsuleIcon(type, x, y, width, height) {
     drawArt(ctx, type, x - width / 2, y - height / 2, width, height);
     return;
   }
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(width / 24, height / 24);
-  ctx.fillStyle = '#14242d';
-  ctx.strokeStyle = specials[type].color;
-  ctx.lineWidth = 1.25;
-  tracePlate([[-10, -5], [-5, -10], [5, -10], [10, -5], [10, 5], [5, 10], [-5, 10], [-10, 5]]);
-  ctx.fill();
-  ctx.stroke();
-  ctx.beginPath();
+  if (!augmentIcons.get(type)) augmentIcons.set(type, makeAugmentIcon(type));
+  ctx.drawImage(augmentIcons.get(type), x - width / 2, y - height / 2, width, height);
+}
+
+function makeAugmentIcon(type) {
+  const icon = document.createElement('canvas');
+  icon.width = icon.height = 144;
+  const paint = icon.getContext('2d');
+  const color = specials[type].color;
+  paint.setTransform(6, 0, 0, 6, 72, 72);
+  const plate = paint.createLinearGradient(-7, -9, 8, 9);
+  plate.addColorStop(0, '#64818e');
+  plate.addColorStop(.23, '#334e5b');
+  plate.addColorStop(.72, '#162730');
+  plate.addColorStop(1, '#3c4e59');
+  tracePlate([[-10, -5], [-5, -10], [5, -10], [10, -5], [10, 5], [5, 10], [-5, 10], [-10, 5]], paint);
+  paint.fillStyle = plate;
+  paint.fill();
+  paint.strokeStyle = '#111a21';
+  paint.lineWidth = 1.5;
+  paint.stroke();
+  tracePlate([[-8, -4], [-4, -8], [4, -8], [8, -4], [8, 4], [4, 8], [-4, 8], [-8, 4]], paint);
+  paint.fillStyle = '#10212b';
+  paint.fill();
+  paint.strokeStyle = color + 'b8';
+  paint.lineWidth = .7;
+  paint.stroke();
+  paint.strokeStyle = color;
+  paint.fillStyle = color;
+  paint.lineWidth = 1.45;
+  paint.lineCap = 'round';
+  paint.lineJoin = 'round';
+  paint.beginPath();
   if (type === 'seeker') {
-    ctx.moveTo(-6, 4);
-    ctx.quadraticCurveTo(-3, -5, 5, -3);
-    ctx.moveTo(2, -6);
-    ctx.lineTo(5, -3);
-    ctx.lineTo(1, 0);
+    paint.arc(2.2, -2.1, 3.2, -2.5, .82);
+    paint.moveTo(-5.4, 5);
+    paint.quadraticCurveTo(-4, .4, 2.2, -2.1);
+    paint.moveTo(.1, -2.3);
+    paint.lineTo(2.2, -2.1);
+    paint.lineTo(1.6, .35);
   } else if (type === 'burst') {
-    for (let i = 0; i < 6; i++) {
-      const angle = i * Math.PI / 3;
-      ctx.moveTo(Math.cos(angle) * 2.8, Math.sin(angle) * 2.8);
-      ctx.lineTo(Math.cos(angle) * 6.5, Math.sin(angle) * 6.5);
+    for (let i = 0; i < 5; i++) {
+      const angle = i * Math.PI * 2 / 5 - Math.PI / 2;
+      paint.moveTo(Math.cos(angle) * 3.1, Math.sin(angle) * 3.1);
+      paint.lineTo(Math.cos(angle) * 6.2, Math.sin(angle) * 6.2);
     }
+    paint.stroke();
+    paint.beginPath();
+    paint.moveTo(1.8, 0);
+    for (let i = 1; i < 6; i++) {
+      const angle = i * Math.PI / 3;
+      paint.lineTo(Math.cos(angle) * 1.8, Math.sin(angle) * 1.8);
+    }
+    paint.fill();
+    return icon;
   } else {
-    ctx.moveTo(-6, 4);
-    ctx.lineTo(-2, -4);
-    ctx.lineTo(2, 2);
-    ctx.lineTo(6, -4);
+    paint.moveTo(-5.3, 3);
+    paint.lineTo(-1.9, -3.1);
+    paint.lineTo(1.6, 2.7);
+    paint.lineTo(5.5, -3.4);
+    paint.moveTo(2.8, -3.3);
+    paint.lineTo(5.5, -3.4);
+    paint.lineTo(5.9, -.6);
   }
-  ctx.stroke();
-  ctx.restore();
+  paint.stroke();
+  return icon;
 }
 
 function drawPickupHalo(x, y, color, radius, strength) {
@@ -3704,7 +3742,7 @@ function render(s = state) {
   for (const capsule of s.pickups) {
     const region = artRegions[capsule.type];
     const special = arsenal.includes(capsule.type);
-    const newAugment = !region && baseModules.includes(capsule.type);
+    const newAugment = augmentIcons.has(capsule.type);
     const scale = region ? (special ? 27 : 24) / Math.max(region.w, region.h) : 1;
     const width = region ? Math.round(region.w * scale) : 29;
     const height = region ? Math.round(region.h * scale) : 29;
@@ -3715,15 +3753,13 @@ function render(s = state) {
     const strength = (newAugment ? .65 : .49) + s.pickupPressure * .26 + breath * .048;
     drawPickupHalo(x, y, specials[capsule.type].color, radius, strength);
     drawCapsuleIcon(capsule.type, x, y, width, height);
-    if (special || newAugment) {
-      const label = special ? 'SPECIALE' : { seeker: 'LASER A RICERCA', burst: 'FRAMMENTAZIONE', ricochet: 'RIMBALZO' }[capsule.type];
-      ctx.font = 'bold 7px monospace';
-      const labelWidth = Math.max(38, Math.ceil(ctx.measureText(label).width) + 10);
-      ctx.fillStyle = special ? '#271a30' : '#10232cf2';
-      ctx.fillRect(x - labelWidth / 2, y + 15, labelWidth, 10);
-      ctx.fillStyle = special ? '#ffe0fb' : specials[capsule.type].color;
+    if (special) {
+      ctx.fillStyle = '#271a30';
+      ctx.fillRect(x - 19, y + 14, 38, 9);
+      ctx.fillStyle = '#ffe0fb';
       ctx.textAlign = 'center';
-      ctx.fillText(label, x, y + 22.5);
+      ctx.font = 'bold 7px monospace';
+      ctx.fillText('SPECIALE', x, y + 21);
     }
   }
   drawParticles(s);
